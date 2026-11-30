@@ -1,0 +1,81 @@
+package httpserver
+
+import "net/http"
+
+type infoSection struct {
+	Heading    string
+	Paragraphs []string
+	Bullets    []string
+}
+
+type infoPage struct {
+	Heading  string
+	Intro    string
+	Sections []infoSection
+}
+
+func (s *Server) privacy(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, "info.html", pageData{
+		Title:       "Privacy policy — " + s.site.Name,
+		Description: "How " + s.site.Name + " handles account, order, and support information.",
+		Data: infoPage{
+			Heading: "Privacy policy",
+			Intro:   "This policy explains the information used to operate your account and fulfil your orders.",
+			Sections: []infoSection{
+				{Heading: "Information we use", Paragraphs: []string{"We use your name, email address, password hash, delivery details, cart contents, order history, and security/session information to provide the store and protect accounts."}},
+				{Heading: "Payments", Paragraphs: []string{"This release does not collect card, UPI, or banking credentials. Payment processing and the final payment notice must be updated after the client selects and configures a payment provider."}},
+				{Heading: "Retention and requests", Paragraphs: []string{"We retain information for fulfilment, support, accounting, security, and legal obligations. Contact the store to request access, correction, or deletion where applicable."}},
+				{Heading: "Contact", Paragraphs: []string{"For privacy questions, contact " + s.site.SupportEmail + "."}},
+			},
+		},
+	})
+}
+
+func (s *Server) terms(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, "info.html", pageData{
+		Title:       "Terms — " + s.site.Name,
+		Description: "Terms for using the " + s.site.Name + " storefront.",
+		Data: infoPage{
+			Heading: "Terms of service",
+			Intro:   "By using this storefront, you agree to provide accurate information and use the service lawfully.",
+			Sections: []infoSection{
+				{Heading: "Orders and availability", Paragraphs: []string{"An order is subject to product availability, address validation, pricing review, and payment confirmation where applicable. We may contact you if an order cannot be fulfilled."}},
+				{Heading: "Prices and content", Paragraphs: []string{"Prices, stock, imagery, and product descriptions should be reviewed and approved by the business before launch. Demonstration catalogue data must not be treated as final commercial content."}},
+				{Heading: "Acceptable use", Paragraphs: []string{"Do not attempt to bypass access controls, interfere with the service, submit malicious content, or use another customer’s account."}},
+				{Heading: "Questions", Paragraphs: []string{"Contact " + s.site.SupportEmail + " during " + s.site.SupportHours + "."}},
+			},
+		},
+	})
+}
+
+func (s *Server) shippingReturns(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, "info.html", pageData{
+		Title:       "Shipping and returns — " + s.site.Name,
+		Description: "Shipping, cancellation, and returns information for " + s.site.Name + ".",
+		Data: infoPage{
+			Heading: "Shipping and returns",
+			Intro:   "Delivery and return rules must match the client’s approved fulfilment policy before public launch.",
+			Sections: []infoSection{
+				{Heading: "Delivery", Paragraphs: []string{"The storefront currently applies the configured delivery charge at checkout and shows free delivery at the configured threshold. Delivery zones, estimated dates, taxes, and courier hand-off rules require client confirmation."}},
+				{Heading: "Cancellations", Paragraphs: []string{"Request a cancellation as soon as possible by contacting " + s.site.SupportEmail + ". Orders already handed to a courier may follow a different process."}},
+				{Heading: "Returns and refunds", Paragraphs: []string{"Return eligibility, damaged-item evidence, timelines, replacement rules, and refunds must be replaced with the client-approved policy before launch."}},
+				{Heading: "Support", Paragraphs: []string{"Contact " + s.site.SupportEmail + " during " + s.site.SupportHours + "."}},
+			},
+		},
+	})
+}
+
+func (s *Server) contact(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, "info.html", pageData{
+		Title:       "Contact — " + s.site.Name,
+		Description: "Contact the " + s.site.Name + " support team.",
+		Data: infoPage{
+			Heading: "Contact us",
+			Intro:   "We’re here to help with product questions, orders, delivery, and returns.",
+			Sections: []infoSection{
+				{Heading: "Customer support", Paragraphs: []string{s.site.SupportEmail, s.site.SupportHours}},
+				{Heading: "Business address", Paragraphs: []string{s.site.BusinessName, s.site.BusinessAddress}},
+			},
+		},
+	})
+}

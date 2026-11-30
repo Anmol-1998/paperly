@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16.15-bookworm
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-stationery}
+      POSTGRES_USER: ${POSTGRES_USER:-stationery}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  migrate:
+    build: .
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-stationery}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-stationery}?sslmode=disable
+      APP_ENV: ${APP_ENV:-development}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      PAYMENT_MODE: ${PAYMENT_MODE:-manual}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["/app/bin/migrate"]
+    command: ["up"]
+
+  web:
+    build: .
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      HTTP_ADDR: :8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-stationery}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-stationery}?sslmode=disable
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      PAYMENT_MODE: ${PAYMENT_MODE:-manual}
+      STORE_NAME: ${STORE_NAME:-Paperly}
+      STORE_TAGLINE: ${STORE_TAGLINE:-Thoughtful stationery for work, study, and everything you put on paper.}
+      STORE_DESCRIPTION: ${STORE_DESCRIPTION:-Shop quality pens, notebooks and everyday stationery.}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-support@paperly.example}
+      SUPPORT_HOURS: ${SUPPORT_HOURS:-Mon–Sat, 9:00–18:00 IST}
+      BUSINESS_NAME: ${BUSINESS_NAME:-Paperly Demo Store}
+      BUSINESS_ADDRESS: ${BUSINESS_ADDRESS:-Replace with the client’s registered business address before launch.}
+      STORE_URL: ${STORE_URL:-http://127.0.0.1:8080}
+      LEGAL_LAST_UPDATED: ${LEGAL_LAST_UPDATED:-30 August 2026}
+      FREE_SHIPPING_THRESHOLD_MINOR: ${FREE_SHIPPING_THRESHOLD_MINOR:-99900}
+      SHIPPING_FLAT_RATE_MINOR: ${SHIPPING_FLAT_RATE_MINOR:-7900}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-Store Administrator}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  postgres_data:

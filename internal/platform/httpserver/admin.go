@@ -1,0 +1,424 @@
+package httpserver
+
+import (
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type AdminStats struct{ Products, Published, Orders, Customers, LowStock int }
+type AdminOrder struct {
+	Number, CustomerName, CustomerEmail, Status, PaymentStatus string
+	Total                                                      int64
+	ItemCount                                                  int
+	CreatedAt                                                  time.Time
+}
+type AdminOrderView struct {
+	AdminOrder
+	ShippingName, ShippingPhone, ShippingAddress string
+	Items                                        []CartItem
+}
+type AdminProduct struct {
+	ID                                   int64
+	Name, Brand, Category, Status, Image string
+	SKUCount, Stock                      int
+}
+type AdminProductView struct {
+	AdminProduct
+	Description string
+	SKUs        []SKUView
+}
+type SelectOption struct {
+	ID         int64
+	Name, Slug string
+}
+type AdminNewProduct struct{ Categories, Brands []SelectOption }
+
+var skuPattern = regexp.MustCompile(`^[A-Z0-9]+(?:-[A-Z0-9]+)*$`)
+
+func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
+	var x AdminStats
+	if err := s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM products),(SELECT count(*) FROM products WHERE status='published'),(SELECT count(*) FROM orders),(SELECT count(*) FROM users WHERE role='customer'),(SELECT count(*) FROM inventory_stock WHERE on_hand-reserved<=5)`).Scan(&x.Products, &x.Published, &x.Orders, &x.Customers, &x.LowStock); err != nil {
+		s.logger.Error("admin dashboard query", "error", err)
+		http.Error(w, "Unable to load dashboard", 500)
+		return
+	}
+	s.render(w, "admin_dashboard.html", pageData{Title: "Admin dashboard — " + s.site.Name, User: currentUser(r), Data: x})
+}
+
+func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status)
+	if err != nil {
+		http.Error(w, "Unable to load orders", 500)
+		return
+	}
+	defer rows.Close()
+	var orders []AdminOrder
+	for rows.Next() {
+		var order AdminOrder
+		if err := rows.Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ItemCount); err != nil {
+			http.Error(w, "Unable to load orders", http.StatusInternalServerError)
+			return
+		}
+		orders = append(orders, order)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "Unable to load orders", 500)
+		return
+	}
+	s.render(w, "admin_orders.html", pageData{Title: "Orders — " + s.site.Name + " Admin", User: currentUser(r), Data: map[string]any{"Orders": orders, "Status": status}})
+}
+
+func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
+	var order AdminOrderView
+	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.ItemCount)
+	if err == pgx.ErrNoRows {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Unable to load order", http.StatusInternalServerError)
+		return
+	}
+	rows, err := s.db.Query(r.Context(), `SELECT sku_id,product_name,variant_name,unit_price_minor,quantity,line_total_minor FROM order_items WHERE order_id=(SELECT id FROM orders WHERE order_number=$1) ORDER BY id`, order.Number)
+	if err != nil {
+		http.Error(w, "Unable to load order", 500)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item CartItem
+		if err := rows.Scan(&item.SKUID, &item.Product, &item.Variant, &item.UnitPrice, &item.Quantity, &item.LineTotal); err != nil {
+			http.Error(w, "Unable to load order items", http.StatusInternalServerError)
+			return
+		}
+		order.Items = append(order.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "Unable to load order items", http.StatusInternalServerError)
+		return
+	}
+	s.render(w, "admin_order.html", pageData{Title: "Order " + order.Number + " — " + s.site.Name + " Admin", User: currentUser(r), Data: order})
+}
+
+func (s *Server) adminOrderUpdate(w http.ResponseWriter, r *http.Request) {
+	requested := strings.TrimSpace(r.FormValue("status"))
+	if requested != "placed" && requested != "processing" && requested != "shipped" && requested != "delivered" && requested != "cancelled" {
+		http.Error(w, "Invalid order status", http.StatusBadRequest)
+		return
+	}
+	tx, err := s.db.BeginTx(r.Context(), pgx.TxOptions{})
+	if err != nil {
+		http.Error(w, "Unable to update order", 500)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	var orderID int64
+	var current, payment string
+	err = tx.QueryRow(r.Context(), `SELECT id,status,payment_status FROM orders WHERE order_number=$1 FOR UPDATE`, r.PathValue("number")).Scan(&orderID, &current, &payment)
+	if err == pgx.ErrNoRows {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Unable to load order", http.StatusInternalServerError)
+		return
+	}
+	if !validOrderTransition(current, requested) {
+		http.Error(w, "That order transition is not allowed", http.StatusConflict)
+		return
+	}
+	if requested == "processing" && payment != "paid" {
+		http.Error(w, "Only paid orders can move to processing", http.StatusConflict)
+		return
+	}
+	if requested == "cancelled" && payment == "paid" {
+		http.Error(w, "Paid orders require a verified refund workflow before cancellation", http.StatusConflict)
+		return
+	}
+	if requested == "cancelled" && current != "cancelled" {
+		if err := releaseOrderReservations(r.Context(), tx, orderID); err != nil {
+			http.Error(w, "Inventory reservation is inconsistent", 409)
+			return
+		}
+	}
+	if _, err = tx.Exec(r.Context(), `UPDATE orders SET status=$2,updated_at=now() WHERE id=$1`, orderID, requested); err != nil {
+		http.Error(w, "Unable to update order", 500)
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'order.status_updated','order',$2,jsonb_build_object('from_status',$3,'to_status',$4))`, currentUser(r).ID, orderID, current, requested); err != nil {
+		http.Error(w, "Unable to record order update", 500)
+		return
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		http.Error(w, "Unable to update order", 500)
+		return
+	}
+	http.Redirect(w, r, "/admin/orders/"+r.PathValue("number")+"?saved=1", http.StatusSeeOther)
+}
+
+func validOrderTransition(current, requested string) bool {
+	if current == requested {
+		return true
+	}
+	switch current {
+	case "placed":
+		return requested == "processing" || requested == "cancelled"
+	case "processing":
+		return requested == "shipped" || requested == "cancelled"
+	case "shipped":
+		return requested == "delivered"
+	default:
+		return false
+	}
+}
+func (s *Server) adminProducts(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,p.primary_image_filename,count(s.id)::int,COALESCE(sum(i.on_hand-i.reserved),0)::int FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id LEFT JOIN skus s ON s.product_id=p.id LEFT JOIN inventory_stock i ON i.sku_id=s.id GROUP BY p.id,b.name,c.name ORDER BY p.updated_at DESC LIMIT 100`)
+	if err != nil {
+		http.Error(w, "Unable to load products", 500)
+		return
+	}
+	defer rows.Close()
+	var products []AdminProduct
+	for rows.Next() {
+		var p AdminProduct
+		if err := rows.Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.SKUCount, &p.Stock); err != nil {
+			http.Error(w, "Unable to load products", http.StatusInternalServerError)
+			return
+		}
+		products = append(products, p)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "Unable to load products", 500)
+		return
+	}
+	s.render(w, "admin_products.html", pageData{Title: "Products — " + s.site.Name + " Admin", User: currentUser(r), Data: products})
+}
+func (s *Server) adminProductNew(w http.ResponseWriter, r *http.Request) {
+	data := AdminNewProduct{}
+	rows, err := s.db.Query(r.Context(), `SELECT id,name,slug FROM categories WHERE is_active ORDER BY name`)
+	if err != nil {
+		http.Error(w, "Unable to load form", 500)
+		return
+	}
+	for rows.Next() {
+		var x SelectOption
+		if err := rows.Scan(&x.ID, &x.Name, &x.Slug); err != nil {
+			rows.Close()
+			http.Error(w, "Unable to load form", http.StatusInternalServerError)
+			return
+		}
+		data.Categories = append(data.Categories, x)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		http.Error(w, "Unable to load form", http.StatusInternalServerError)
+		return
+	}
+	rows.Close()
+	rows, err = s.db.Query(r.Context(), `SELECT id,name,slug FROM brands WHERE is_active ORDER BY name`)
+	if err != nil {
+		http.Error(w, "Unable to load form", 500)
+		return
+	}
+	for rows.Next() {
+		var x SelectOption
+		if err := rows.Scan(&x.ID, &x.Name, &x.Slug); err != nil {
+			rows.Close()
+			http.Error(w, "Unable to load form", http.StatusInternalServerError)
+			return
+		}
+		data.Brands = append(data.Brands, x)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		http.Error(w, "Unable to load form", http.StatusInternalServerError)
+		return
+	}
+	rows.Close()
+	s.render(w, "admin_new_product.html", pageData{Title: "Add product — " + s.site.Name + " Admin", User: currentUser(r), Data: data})
+}
+func (s *Server) adminProductCreate(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.FormValue("name"))
+	slug := strings.ToLower(strings.TrimSpace(r.FormValue("slug")))
+	description := strings.TrimSpace(r.FormValue("description"))
+	sku := strings.ToUpper(strings.TrimSpace(r.FormValue("sku_code")))
+	variant := strings.TrimSpace(r.FormValue("variant_name"))
+	categoryID, e1 := parseID(r.FormValue("category_id"))
+	brandID, e2 := parseID(r.FormValue("brand_id"))
+	price, e3 := strconv.ParseInt(r.FormValue("price_minor"), 10, 64)
+	stock, ok := intField(r, "stock", 0, 1000000)
+	if len(name) < 2 || len(name) > 200 || !regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`).MatchString(slug) || len(description) > 3000 || !skuPattern.MatchString(sku) || len(variant) < 1 || e1 != nil || e2 != nil || e3 != nil || price < 1 || !ok {
+		http.Error(w, "Check the product fields and try again", 400)
+		return
+	}
+	tx, err := s.db.BeginTx(r.Context(), pgx.TxOptions{})
+	if err != nil {
+		http.Error(w, "Unable to create product", 500)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	var productID, skuID int64
+	var categorySlug string
+	if err = tx.QueryRow(r.Context(), `SELECT slug FROM categories WHERE id=$1 AND is_active`, categoryID).Scan(&categorySlug); err != nil {
+		http.Error(w, "Invalid category", 400)
+		return
+	}
+	var brandActive bool
+	if err = tx.QueryRow(r.Context(), `SELECT is_active FROM brands WHERE id=$1`, brandID).Scan(&brandActive); err != nil || !brandActive {
+		http.Error(w, "Invalid brand", 400)
+		return
+	}
+	err = tx.QueryRow(r.Context(), `INSERT INTO products(category_id,brand_id,name,slug,description,status,primary_image_filename) VALUES($1,$2,$3,$4,$5,'draft','category-'||$6||'.png') RETURNING id`, categoryID, brandID, name, slug, description, categorySlug).Scan(&productID)
+	if err != nil {
+		http.Error(w, "Product name or slug already exists", 409)
+		return
+	}
+	err = tx.QueryRow(r.Context(), `INSERT INTO skus(product_id,sku_code,display_name,variant_signature) VALUES($1,$2,$3,'default') RETURNING id`, productID, sku, variant).Scan(&skuID)
+	if err != nil {
+		http.Error(w, "SKU code already exists", 409)
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `INSERT INTO sku_prices(sku_id,amount_minor) VALUES($1,$2)`, skuID, price); err != nil {
+		http.Error(w, "Unable to save price", 500)
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `INSERT INTO inventory_stock(sku_id,on_hand) VALUES($1,$2)`, skuID, stock); err != nil {
+		http.Error(w, "Unable to save inventory", 500)
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id) VALUES($1,'product.created','product',$2)`, currentUser(r).ID, productID); err != nil {
+		http.Error(w, "Unable to record product creation", http.StatusInternalServerError)
+		return
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		http.Error(w, "Unable to create product", 500)
+		return
+	}
+	http.Redirect(w, r, "/admin/products/"+strconv.FormatInt(productID, 10), 303)
+}
+func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	var p AdminProductView
+	err = s.db.QueryRow(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,p.primary_image_filename,p.description FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.id=$1`, id).Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.Description)
+	if err == pgx.ErrNoRows {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Unable to load product", http.StatusInternalServerError)
+		return
+	}
+	rows, err := s.db.Query(r.Context(), `SELECT s.id,s.sku_code,s.display_name,sp.amount_minor,COALESCE(i.on_hand-i.reserved,0)::int,COALESCE(i.on_hand,0)::int FROM skus s JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE s.product_id=$1 ORDER BY s.display_name`, id)
+	if err != nil {
+		http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v SKUView
+		if err := rows.Scan(&v.ID, &v.Code, &v.Name, &v.Price, &v.Available, &v.OnHand); err != nil {
+			http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
+			return
+		}
+		p.SKUs = append(p.SKUs, v)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
+		return
+	}
+	s.render(w, "admin_product.html", pageData{Title: p.Name + " — " + s.site.Name + " Admin", User: currentUser(r), Data: p})
+}
+func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r.PathValue("id"))
+	status := r.FormValue("status")
+	description := strings.TrimSpace(r.FormValue("description"))
+	if err != nil || (status != "draft" && status != "published" && status != "archived") {
+		http.Error(w, "Invalid product update", 400)
+		return
+	}
+	tx, err := s.db.BeginTx(r.Context(), pgx.TxOptions{})
+	if err != nil {
+		http.Error(w, "Unable to update product", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	if status == "published" {
+		var ready bool
+		if err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM products p JOIN skus s ON s.product_id=p.id AND s.status='active' JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL JOIN inventory_stock i ON i.sku_id=s.id WHERE p.id=$1)`, id).Scan(&ready); err != nil {
+			http.Error(w, "Unable to validate product", 500)
+			return
+		}
+		if !ready {
+			http.Error(w, "A published product needs an active SKU, price, and inventory row", http.StatusConflict)
+			return
+		}
+	}
+	tag, err := tx.Exec(r.Context(), `UPDATE products SET description=$2,status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,now()) ELSE NULL END,updated_at=now() WHERE id=$1`, id, description, status)
+	if err != nil || tag.RowsAffected() != 1 {
+		http.Error(w, "Unable to update product", 500)
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'product.updated','product',$2,jsonb_build_object('status',$3))`, currentUser(r).ID, id, status); err != nil {
+		http.Error(w, "Unable to record product update", http.StatusInternalServerError)
+		return
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		http.Error(w, "Unable to update product", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/admin/products/"+r.PathValue("id")+"?saved=1", 303)
+}
+func (s *Server) adminInventoryUpdate(w http.ResponseWriter, r *http.Request) {
+	skuID, err := parseID(r.PathValue("skuID"))
+	onHand, ok := intField(r, "on_hand", 0, 1000000)
+	price, priceErr := strconv.ParseInt(strings.TrimSpace(r.FormValue("price_minor")), 10, 64)
+	if err != nil || !ok || priceErr != nil || price < 1 {
+		http.Error(w, "Invalid stock or price", 400)
+		return
+	}
+	tx, err := s.db.BeginTx(r.Context(), pgx.TxOptions{})
+	if err != nil {
+		http.Error(w, "Unable to update stock", 500)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	tag, err := tx.Exec(r.Context(), `UPDATE inventory_stock SET on_hand=$2,version=version+1,updated_at=now() WHERE sku_id=$1 AND reserved<=$2`, skuID, onHand)
+	if err != nil || tag.RowsAffected() != 1 {
+		http.Error(w, "Stock cannot be below reserved quantity", 409)
+		return
+	}
+	var currentPrice int64
+	if err = tx.QueryRow(r.Context(), `SELECT amount_minor FROM sku_prices WHERE sku_id=$1 AND valid_until IS NULL`, skuID).Scan(&currentPrice); err != nil {
+		http.Error(w, "Unable to load current price", 500)
+		return
+	}
+	if currentPrice != price {
+		if _, err = tx.Exec(r.Context(), `UPDATE sku_prices SET valid_until=now() WHERE sku_id=$1 AND valid_until IS NULL`, skuID); err != nil {
+			http.Error(w, "Unable to close current price", 500)
+			return
+		}
+		if _, err = tx.Exec(r.Context(), `INSERT INTO sku_prices(sku_id,amount_minor) VALUES($1,$2)`, skuID, price); err != nil {
+			http.Error(w, "Unable to save price", 500)
+			return
+		}
+	}
+	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'inventory.updated','sku',$2,jsonb_build_object('on_hand',$3,'price_minor',$4))`, currentUser(r).ID, skuID, onHand, price); err != nil {
+		http.Error(w, "Unable to record inventory update", 500)
+		return
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		http.Error(w, "Unable to update inventory", 500)
+		return
+	}
+	http.Redirect(w, r, withQueryValue(r.FormValue("next"), "saved", "1"), http.StatusSeeOther)
+}

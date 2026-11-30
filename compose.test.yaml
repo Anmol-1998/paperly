@@ -1,0 +1,13 @@
+services:
+  test:
+    build:
+      context: .
+      target: build
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-stationery}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-stationery}?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: ["go", "test", "-race", "./..."]

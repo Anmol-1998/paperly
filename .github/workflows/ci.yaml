@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.15-bookworm
+        env:
+          POSTGRES_DB: stationery_test
+          POSTGRES_USER: stationery
+          POSTGRES_PASSWORD: test-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U stationery -d stationery_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://stationery:test-only-password@localhost:5432/stationery_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache: true
+      - name: Lint formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Lint Go code
+        run: go vet ./...
+      - name: Apply migrations
+        run: go run ./cmd/migrate up
+      - name: Test
+        run: go test -race ./...
+      - name: Verify migration rollback and re-apply
+        run: |
+          go run ./cmd/migrate down-to 0
+          go run ./cmd/migrate up
+      - name: Build container
+        run: docker build .

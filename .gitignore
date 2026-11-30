@@ -1,0 +1,10 @@
+.env
+.idea/
+.vscode/
+bin/
+coverage.out
+*.log
+tmp/
+
+# Personal notes, not published
+docs/SESSION_HANDOFF.md
