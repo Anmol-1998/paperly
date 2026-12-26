@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/mail"
 	"os"
 	"strconv"
 	"strings"
@@ -36,6 +37,12 @@ type Config struct {
 	RazorpaySecret    string
 	RazorpayWebhook   string
 	RazorpayAPIURL    string
+	SMTPHost          string
+	SMTPPort          string
+	SMTPUsername      string
+	SMTPPassword      string
+	SMTPFrom          string
+	TrustProxy        bool
 }
 
 func Load() (Config, error) {
@@ -88,6 +95,10 @@ func load(validateRuntime bool) (Config, error) {
 		return Config{}, errors.New("SHIPPING_FLAT_RATE_MINOR must be a non-negative integer")
 	}
 
+	trustProxy, err := strconv.ParseBool(envOrDefault("TRUST_PROXY", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse TRUST_PROXY: %w", err)
+	}
 	unpaidHold, err := time.ParseDuration(envOrDefault("UNPAID_ORDER_HOLD", "24h"))
 	if err != nil || unpaidHold <= 0 {
 		return Config{}, errors.New("UNPAID_ORDER_HOLD must be a positive duration such as 24h")
@@ -120,6 +131,12 @@ func load(validateRuntime bool) (Config, error) {
 		RazorpaySecret:    os.Getenv("RAZORPAY_KEY_SECRET"),
 		RazorpayWebhook:   os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
 		RazorpayAPIURL:    os.Getenv("RAZORPAY_API_URL"),
+		SMTPHost:          os.Getenv("SMTP_HOST"),
+		SMTPPort:          envOrDefault("SMTP_PORT", "587"),
+		SMTPUsername:      os.Getenv("SMTP_USERNAME"),
+		SMTPPassword:      os.Getenv("SMTP_PASSWORD"),
+		SMTPFrom:          os.Getenv("SMTP_FROM"),
+		TrustProxy:        trustProxy,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
@@ -138,6 +155,11 @@ func load(validateRuntime bool) (Config, error) {
 	}
 	if validateRuntime && cfg.Environment == "production" && cfg.PaymentMode == "manual" {
 		return Config{}, errors.New("PAYMENT_MODE=manual is not allowed in production; configure a verified payment integration first")
+	}
+	if validateRuntime && cfg.SMTPHost != "" {
+		if parsed, err := mail.ParseAddress(cfg.SMTPFrom); err != nil || parsed.Address != cfg.SMTPFrom {
+			return Config{}, errors.New("SMTP_FROM must be an email address when SMTP_HOST is set")
+		}
 	}
 	if (cfg.AdminEmail == "") != (cfg.AdminPassword == "") {
 		return Config{}, errors.New("ADMIN_EMAIL and ADMIN_PASSWORD must be set together")

@@ -134,6 +134,9 @@ func (s *Server) applyOrderAction(w http.ResponseWriter, r *http.Request, action
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id) VALUES($1,$2,'order',$3)`, currentUser(r).ID, action.audit, order.ID); err != nil {
 		return fail(err)
 	}
+	if err := s.emailOrder(ctx, tx, order.ID, action.audit); err != nil {
+		return fail(err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fail(err)
 	}
@@ -224,11 +227,15 @@ func (s *Server) expireOneOrder(ctx context.Context) (bool, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(action,entity_type,entity_id) VALUES('order.expired_unpaid','order',$1)`, id); err != nil {
 		return false, err
 	}
+	if err := s.emailOrder(ctx, tx, id, "order.expired_unpaid"); err != nil {
+		return false, err
+	}
 	return true, tx.Commit(ctx)
 }
 
 // RunBackgroundJobs runs until ctx is cancelled.
 func (s *Server) RunBackgroundJobs(ctx context.Context) {
+	go s.sendEmails(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -240,6 +247,21 @@ func (s *Server) RunBackgroundJobs(ctx context.Context) {
 			s.logger.Error("expire unpaid orders", "error", err)
 		} else if n > 0 {
 			s.logger.Info("expired unpaid orders", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) sendEmails(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := s.SendQueuedEmails(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("send emails", "error", err)
 		}
 		select {
 		case <-ctx.Done():

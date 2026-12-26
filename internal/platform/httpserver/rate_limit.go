@@ -33,7 +33,7 @@ func (l *attemptLimiter) allow(key string, limit int, window time.Duration) (boo
 
 func (s *Server) allowAuthAttempt(w http.ResponseWriter, r *http.Request, action string, limit int) bool {
 	key := action + ":unknown"
-	if ip := clientIP(r); ip != nil {
+	if ip := s.clientIP(r); ip != nil {
 		key = action + ":" + ip.String()
 	}
 	ok, retryAfter := s.authLimiter.allow(key, limit, 15*time.Minute)

@@ -276,6 +276,10 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to place order", http.StatusInternalServerError)
 		return
 	}
+	if err = s.emailOrder(r.Context(), tx, orderID, "order.placed"); err != nil {
+		http.Error(w, "Unable to place order", http.StatusInternalServerError)
+		return
+	}
 	if err = tx.Commit(r.Context()); err != nil {
 		http.Error(w, "Unable to place order", 500)
 		return
@@ -375,6 +379,10 @@ func (s *Server) cancelOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'order.cancelled_by_customer','order',$2,'{}'::jsonb)`, u.ID, orderID); err != nil {
 		http.Error(w, "Unable to record cancellation", 500)
+		return
+	}
+	if err = s.emailOrder(r.Context(), tx, orderID, "order.cancelled_by_customer"); err != nil {
+		http.Error(w, "Unable to cancel order", http.StatusInternalServerError)
 		return
 	}
 	if err = tx.Commit(r.Context()); err != nil {

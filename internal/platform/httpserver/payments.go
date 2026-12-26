@@ -176,6 +176,9 @@ func (s *Server) recordPayment(ctx context.Context, payment razorpayPayment) (*i
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(action,entity_type,entity_id) VALUES('order.paid_online','order',$1)`, id); err != nil {
 		return nil, err
 	}
+	if err := s.emailOrder(ctx, tx, id, "order.paid_online"); err != nil {
+		return nil, err
+	}
 	return &id, tx.Commit(ctx)
 }
 
@@ -244,6 +247,9 @@ func (s *Server) adminRefundOnline(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id) VALUES($1,'order.refunded_online','order',$2)`, currentUser(r).ID, order.ID)
+	}
+	if err == nil {
+		err = s.emailOrder(ctx, tx, order.ID, "order.refunded_online")
 	}
 	if err != nil {
 		fail(err)

@@ -70,7 +70,11 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	s.render(w, "auth.html", pageData{Title: "Welcome back — " + s.cfg().Name, Description: "Sign in to your " + s.cfg().Name + " account", Data: map[string]any{"Mode": "login", "Next": safeNext(r.URL.Query().Get("next"))}})
+	success := ""
+	if r.URL.Query().Get("reset") != "" {
+		success = "Your password is changed. Sign in with the new one."
+	}
+	s.render(w, "auth.html", pageData{Success: success, Title: "Welcome back — " + s.cfg().Name, Description: "Sign in to your " + s.cfg().Name + " account", Data: map[string]any{"Mode": "login", "Next": safeNext(r.URL.Query().Get("next"))}})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +107,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID in
 	}
 	expires := time.Now().Add(7 * 24 * time.Hour)
 	h := sha256.Sum256([]byte(token))
-	_, err := s.db.Exec(r.Context(), `INSERT INTO user_sessions(user_id,token_hash,csrf_token,expires_at,user_agent,ip_address) VALUES($1,$2,$3,$4,$5,$6)`, userID, h[:], csrf, expires, r.UserAgent(), clientIP(r))
+	_, err := s.db.Exec(r.Context(), `INSERT INTO user_sessions(user_id,token_hash,csrf_token,expires_at,user_agent,ip_address) VALUES($1,$2,$3,$4,$5,$6)`, userID, h[:], csrf, expires, r.UserAgent(), s.clientIP(r))
 	if err == nil {
 		s.setSessionCookie(w, token, expires)
 	}

@@ -33,6 +33,8 @@ type Server struct {
 	secureCookies bool
 	site          SiteConfig
 	payments      Razorpay
+	mailer        Mailer
+	trustProxy    bool
 	live          atomic.Pointer[SiteConfig]
 	requestCount  atomic.Uint64
 	startedAt     time.Time
@@ -159,6 +161,13 @@ func loadTemplates(pattern string) *template.Template {
 	return template.Must(template.New("").Funcs(funcs).ParseGlob(pattern))
 }
 
+// UseMailer switches on emails.
+func (s *Server) UseMailer(m Mailer) { s.mailer = m }
+
+// TrustProxy reads the visitor's address from the X-Forwarded-For header. Use it
+// only when every request comes through a reverse proxy that sets the header.
+func (s *Server) TrustProxy() { s.trustProxy = true }
+
 // UsePayments switches on online payments.
 func (s *Server) UsePayments(p Razorpay) { s.payments = p }
 
@@ -182,6 +191,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /register", s.register)
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.login)
+	mux.HandleFunc("GET /forgot-password", s.forgotPasswordPage)
+	mux.HandleFunc("POST /forgot-password", s.forgotPassword)
+	mux.HandleFunc("GET /reset-password", s.resetPasswordPage)
+	mux.HandleFunc("POST /reset-password", s.resetPassword)
 	mux.HandleFunc("POST /logout", s.requireUser(s.verifyCSRF(s.logout)))
 	mux.HandleFunc("GET /cart", s.requireUser(s.cartPage))
 	mux.HandleFunc("POST /cart/items", s.requireUser(s.verifyCSRF(s.addCartItem)))
@@ -336,7 +349,15 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires t
 func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: "session", Path: "/", HttpOnly: true, Secure: s.secureCookies, SameSite: http.SameSiteLaxMode, Expires: time.Unix(1, 0), MaxAge: -1})
 }
-func clientIP(r *http.Request) net.IP {
+func (s *Server) clientIP(r *http.Request) net.IP {
+	if s.trustProxy {
+		// The proxy adds the address it saw at the end. Anything before that was
+		// sent by the visitor and cannot be trusted.
+		parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
+			return ip
+		}
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return nil

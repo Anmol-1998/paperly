@@ -188,6 +188,10 @@ func (s *Server) adminOrderUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to record order update", 500)
 		return
 	}
+	if err = s.emailOrder(r.Context(), tx, orderID, "order."+requested); err != nil {
+		http.Error(w, "Unable to update order", http.StatusInternalServerError)
+		return
+	}
 	if err = tx.Commit(r.Context()); err != nil {
 		http.Error(w, "Unable to update order", 500)
 		return

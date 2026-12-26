@@ -57,6 +57,12 @@ func main() {
 	if cfg.PaymentMode == "razorpay" {
 		app.UsePayments(httpserver.Razorpay{KeyID: cfg.RazorpayKeyID, KeySecret: cfg.RazorpaySecret, WebhookSecret: cfg.RazorpayWebhook, BaseURL: cfg.RazorpayAPIURL})
 	}
+	if cfg.SMTPHost != "" {
+		app.UseMailer(httpserver.Mailer{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom})
+	}
+	if cfg.TrustProxy {
+		app.TrustProxy()
+	}
 	if err := app.ReloadSettings(ctx); err != nil {
 		logger.Error("load shop settings", "error", err)
 		os.Exit(1)
