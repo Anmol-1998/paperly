@@ -32,6 +32,7 @@ type Server struct {
 	templates     *template.Template
 	secureCookies bool
 	site          SiteConfig
+	live          atomic.Pointer[SiteConfig]
 	requestCount  atomic.Uint64
 	startedAt     time.Time
 	authLimiter   attemptLimiter
@@ -51,6 +52,13 @@ type SiteConfig struct {
 	PaymentMode       string
 	LegalLastUpdated  string
 	UnpaidHold        time.Duration
+	Headline          string
+	Instagram         string
+	Facebook          string
+	Main, Soft, Pop   string
+	Font              string
+	LogoMedia         int64
+	HeroMedia         int64
 }
 
 // HoldText describes the unpaid-order hold time for customers.
@@ -63,12 +71,12 @@ func (c SiteConfig) HoldText() string {
 
 func DefaultSiteConfig() SiteConfig {
 	return SiteConfig{
-		Name:              "Paperly",
-		Tagline:           "Thoughtful stationery for work, study, and everything you put on paper.",
-		Description:       "Shop quality pens, notebooks and everyday stationery.",
+		Name:              "Paperless",
+		Tagline:           "Diaries, 3D pouches and kits, personalised with your child’s name.",
+		Description:       "Pouches, diaries and stationery kits for children.",
 		SupportEmail:      "support@paperly.example",
 		SupportHours:      "Mon–Sat, 9:00–18:00 IST",
-		BusinessName:      "Paperly Demo Store",
+		BusinessName:      "Paperless Demo Store",
 		BusinessAddress:   "Replace with the client’s registered business address before launch.",
 		StoreURL:          "http://127.0.0.1:8080",
 		FreeShippingMinor: 99900,
@@ -76,6 +84,11 @@ func DefaultSiteConfig() SiteConfig {
 		PaymentMode:       "manual",
 		LegalLastUpdated:  "30 August 2026",
 		UnpaidHold:        24 * time.Hour,
+		Headline:          "Stationery that makes school fun",
+		Main:              "#5b2a9d",
+		Soft:              "#ffd3e6",
+		Pop:               "#ffd23f",
+		Font:              "round",
 	}
 }
 
@@ -126,8 +139,11 @@ func NewWithSiteConfig(logger *slog.Logger, db *pgxpool.Pool, secureCookies bool
 	if site.LegalLastUpdated == "" {
 		site.LegalLastUpdated = defaults.LegalLastUpdated
 	}
+	site.Headline, site.Font = defaults.Headline, defaults.Font
+	site.Main, site.Soft, site.Pop = defaults.Main, defaults.Soft, defaults.Pop
 	funcs := template.FuncMap{
-		"money":       func(v int64) string { return fmt.Sprintf("₹%.2f", float64(v)/100) },
+		"money":       formatMoney,
+		"rupees":      rupees,
 		"initials":    initials,
 		"firstLetter": firstLetter,
 		"split":       strings.Split,
@@ -144,7 +160,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /readyz", s.readiness)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))
-	mux.HandleFunc("GET /", s.home)
+	mux.HandleFunc("GET /theme.css", s.themeCSS)
+	mux.HandleFunc("GET /media/{id}", s.mediaFile)
+	mux.HandleFunc("GET /feedback", s.feedbackPage)
+	mux.HandleFunc("POST /feedback", s.feedbackSend)
+	mux.HandleFunc("GET /{$}", s.home)
 	mux.HandleFunc("GET /products/{slug}", s.productDetail)
 	mux.HandleFunc("GET /privacy", s.privacy)
 	mux.HandleFunc("GET /terms", s.terms)
@@ -174,6 +194,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/products", s.requireAdmin(s.verifyCSRF(s.adminProductCreate)))
 	mux.HandleFunc("GET /admin/products/{id}", s.requireAdmin(s.adminProductEdit))
 	mux.HandleFunc("POST /admin/products/{id}", s.requireAdmin(s.verifyCSRF(s.adminProductUpdate)))
+	mux.HandleFunc("POST /admin/products/{id}/image", s.requireAdmin(s.verifyCSRF(s.adminProductImage)))
+	mux.HandleFunc("POST /admin/products/{id}/variants", s.requireAdmin(s.verifyCSRF(s.adminVariantCreate)))
+	mux.HandleFunc("GET /admin/settings", s.requireAdmin(s.adminSettingsPage))
+	mux.HandleFunc("POST /admin/settings", s.requireAdmin(s.verifyCSRF(s.adminSettingsSave)))
+	mux.HandleFunc("POST /admin/settings/{slot}/image", s.requireAdmin(s.verifyCSRF(s.adminSettingsImage)))
+	mux.HandleFunc("GET /admin/lists", s.requireAdmin(s.adminLists))
+	mux.HandleFunc("POST /admin/lists/{list}", s.requireAdmin(s.verifyCSRF(s.adminListSave)))
+	mux.HandleFunc("GET /admin/customers", s.requireAdmin(s.adminCustomers))
+	mux.HandleFunc("GET /admin/feedback", s.requireAdmin(s.adminFeedback))
 	mux.HandleFunc("POST /admin/inventory/{skuID}", s.requireAdmin(s.verifyCSRF(s.adminInventoryUpdate)))
 	return s.securityHeaders(s.requestContext(s.bodyLimit(s.loadUser(mux))))
 }
@@ -194,7 +223,7 @@ func (s *Server) readiness(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	if p, ok := data.(pageData); ok {
-		p.Site = s.site
+		p.Site = s.cfg()
 		data = p
 	}
 	var output bytes.Buffer
@@ -265,7 +294,13 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 func (s *Server) bodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			limit := int64(1 << 20)
+			if strings.HasPrefix(r.URL.Path, "/admin/") && strings.HasSuffix(r.URL.Path, "/image") {
+				limit = maxUploadBytes + 1<<20
+				// A photo from a phone can take longer than an ordinary request.
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

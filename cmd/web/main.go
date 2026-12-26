@@ -54,6 +54,10 @@ func main() {
 		PaymentMode:       cfg.PaymentMode,
 		UnpaidHold:        cfg.UnpaidHold,
 	})
+	if err := app.ReloadSettings(ctx); err != nil {
+		logger.Error("load shop settings", "error", err)
+		os.Exit(1)
+	}
 	go app.RunBackgroundJobs(ctx)
 
 	server := &http.Server{

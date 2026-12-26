@@ -196,7 +196,7 @@ func (s *Server) expireOneOrder(ctx context.Context) (bool, error) {
 	}
 	defer tx.Rollback(ctx)
 	var id int64
-	err = tx.QueryRow(ctx, `SELECT id FROM orders WHERE status='placed' AND payment_status IN ('pending','failed') AND payment_method='online' AND created_at<now()-make_interval(secs=>$1) ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, s.site.UnpaidHold.Seconds()).Scan(&id)
+	err = tx.QueryRow(ctx, `SELECT id FROM orders WHERE status='placed' AND payment_status IN ('pending','failed') AND payment_method='online' AND created_at<now()-make_interval(secs=>$1) ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, s.cfg().UnpaidHold.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -220,6 +220,10 @@ func (s *Server) RunBackgroundJobs(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
+		// Another running copy of the app may have saved new settings.
+		if err := s.ReloadSettings(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("reload shop settings", "error", err)
+		}
 		if n, err := s.ExpireUnpaidOrders(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Error("expire unpaid orders", "error", err)
 		} else if n > 0 {

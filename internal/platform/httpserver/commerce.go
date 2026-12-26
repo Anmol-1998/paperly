@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,6 +17,7 @@ import (
 type CartItem struct {
 	SKUID                         int64
 	Product, Slug, Variant, Image string
+	PrintName                     string
 	UnitPrice                     int64
 	Quantity, Available           int
 	LineTotal                     int64
@@ -40,22 +43,22 @@ type OrderView struct {
 var phonePattern = regexp.MustCompile(`^[+0-9][0-9 ()-]{7,19}$`)
 
 func (s *Server) shippingFor(subtotal int64) int64 {
-	if subtotal == 0 || subtotal >= s.site.FreeShippingMinor {
+	if subtotal == 0 || subtotal >= s.cfg().FreeShippingMinor {
 		return 0
 	}
-	return s.site.ShippingFlatMinor
+	return s.cfg().ShippingFlatMinor
 }
 
 func (s *Server) loadCart(r *http.Request, userID int64) (CartView, error) {
 	var v CartView
-	rows, err := s.db.Query(r.Context(), `SELECT s.id,p.name,p.slug,s.display_name,p.primary_image_filename,sp.amount_minor,ci.quantity,COALESCE(i.on_hand-i.reserved,0)::int FROM carts c JOIN cart_items ci ON ci.cart_id=c.id JOIN skus s ON s.id=ci.sku_id JOIN products p ON p.id=s.product_id JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE c.user_id=$1 ORDER BY ci.created_at`, userID)
+	rows, err := s.db.Query(r.Context(), `SELECT s.id,p.name,p.slug,s.display_name,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),sp.amount_minor,ci.quantity,COALESCE(i.on_hand-i.reserved,0)::int,ci.print_name FROM carts c JOIN cart_items ci ON ci.cart_id=c.id JOIN skus s ON s.id=ci.sku_id JOIN products p ON p.id=s.product_id JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE c.user_id=$1 ORDER BY ci.created_at`, userID)
 	if err != nil {
 		return v, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var x CartItem
-		if err := rows.Scan(&x.SKUID, &x.Product, &x.Slug, &x.Variant, &x.Image, &x.UnitPrice, &x.Quantity, &x.Available); err != nil {
+		if err := rows.Scan(&x.SKUID, &x.Product, &x.Slug, &x.Variant, &x.Image, &x.UnitPrice, &x.Quantity, &x.Available, &x.PrintName); err != nil {
 			return v, err
 		}
 		x.LineTotal = x.UnitPrice * int64(x.Quantity)
@@ -73,7 +76,7 @@ func (s *Server) cartPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load cart", 500)
 		return
 	}
-	s.render(w, "cart.html", pageData{Title: "Your cart — " + s.site.Name, User: currentUser(r), Data: v})
+	s.render(w, "cart.html", pageData{Title: "Your cart — " + s.cfg().Name, User: currentUser(r), Data: v})
 }
 func (s *Server) addCartItem(w http.ResponseWriter, r *http.Request) {
 	skuID, err := parseID(r.FormValue("sku_id"))
@@ -82,34 +85,7 @@ func (s *Server) addCartItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid item", 400)
 		return
 	}
-	var available int
-	err = s.db.QueryRow(r.Context(), `SELECT COALESCE(i.on_hand-i.reserved,0)::int FROM skus s JOIN products p ON p.id=s.product_id LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE s.id=$1 AND s.status='active' AND p.status='published'`, skuID).Scan(&available)
-	if err != nil || available < qty {
-		http.Error(w, "This quantity is not available", 409)
-		return
-	}
-	uid := currentUser(r).ID
-	var resultingQuantity int
-	err = s.db.QueryRow(r.Context(), `WITH cart AS (
-		INSERT INTO carts(user_id) VALUES($1)
-		ON CONFLICT(user_id) DO UPDATE SET updated_at=now()
-		RETURNING id
-	)
-	INSERT INTO cart_items(cart_id,sku_id,quantity)
-	SELECT id,$2,$3 FROM cart
-	ON CONFLICT(cart_id,sku_id) DO UPDATE
-	SET quantity=cart_items.quantity+EXCLUDED.quantity,updated_at=now()
-	WHERE cart_items.quantity+EXCLUDED.quantity<=LEAST(99,$4)
-	RETURNING quantity`, uid, skuID, qty, available).Scan(&resultingQuantity)
-	if errors.Is(err, pgx.ErrNoRows) {
-		http.Error(w, "This quantity is not available", http.StatusConflict)
-		return
-	}
-	if err != nil {
-		http.Error(w, "Unable to add item", 500)
-		return
-	}
-	http.Redirect(w, r, "/cart", http.StatusSeeOther)
+	s.changeCart(w, r, skuID, qty, true)
 }
 func (s *Server) updateCartItem(w http.ResponseWriter, r *http.Request) {
 	skuID, err := parseID(r.PathValue("skuID"))
@@ -118,19 +94,65 @@ func (s *Server) updateCartItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid quantity", 400)
 		return
 	}
-	uid := currentUser(r).ID
+	s.changeCart(w, r, skuID, qty, false)
+}
+
+// changeCart sets a cart line, or adds to it. The same item with a different
+// printed name is a separate line, and all lines share the available stock.
+func (s *Server) changeCart(w http.ResponseWriter, r *http.Request, skuID int64, qty int, add bool) {
+	ctx, userID := r.Context(), currentUser(r).ID
+	printName := strings.Join(strings.Fields(r.FormValue("print_name")), " ")
+	if utf8.RuneCountInString(printName) > 12 || strings.ContainsFunc(printName, unicode.IsControl) {
+		http.Error(w, "The printed name can be up to 12 letters", http.StatusBadRequest)
+		return
+	}
+	fail := func(err error) {
+		s.logger.Error("change cart", "error", err)
+		http.Error(w, "Unable to update cart", http.StatusInternalServerError)
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	// The upsert locks the cart, so two quick taps are counted one after the other.
+	var cartID int64
+	if err := tx.QueryRow(ctx, `INSERT INTO carts(user_id) VALUES($1) ON CONFLICT(user_id) DO UPDATE SET updated_at=now() RETURNING id`, userID).Scan(&cartID); err != nil {
+		fail(err)
+		return
+	}
 	if qty == 0 {
-		_, err = s.db.Exec(r.Context(), `DELETE FROM cart_items ci USING carts c WHERE ci.cart_id=c.id AND c.user_id=$1 AND ci.sku_id=$2`, uid, skuID)
-	} else {
-		var available int
-		if s.db.QueryRow(r.Context(), `SELECT COALESCE(on_hand-reserved,0) FROM inventory_stock WHERE sku_id=$1`, skuID).Scan(&available) != nil || available < qty {
-			http.Error(w, "This quantity is not available", 409)
+		if _, err := tx.Exec(ctx, `DELETE FROM cart_items WHERE cart_id=$1 AND sku_id=$2 AND print_name=$3`, cartID, skuID, printName); err != nil {
+			fail(err)
 			return
 		}
-		_, err = s.db.Exec(r.Context(), `UPDATE cart_items ci SET quantity=$3,updated_at=now() FROM carts c WHERE ci.cart_id=c.id AND c.user_id=$1 AND ci.sku_id=$2`, uid, skuID, qty)
+	} else {
+		var available, line, others int
+		var personalisable bool
+		err := tx.QueryRow(ctx, `SELECT COALESCE(i.on_hand-i.reserved,0)::int,p.personalisable,COALESCE((SELECT quantity FROM cart_items WHERE cart_id=$2 AND sku_id=$1 AND print_name=$3),0)::int,COALESCE((SELECT sum(quantity) FROM cart_items WHERE cart_id=$2 AND sku_id=$1 AND print_name<>$3),0)::int FROM skus s JOIN products p ON p.id=s.product_id LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE s.id=$1 AND s.status='active' AND p.status='published'`, skuID, cartID, printName).Scan(&available, &personalisable, &line, &others)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			fail(err)
+			return
+		}
+		if printName != "" && !personalisable {
+			http.Error(w, "A name cannot be printed on this item", http.StatusBadRequest)
+			return
+		}
+		if !add {
+			line = 0
+		}
+		if err != nil || line+qty > 99 || line+qty+others > available {
+			http.Error(w, "This quantity is not available", http.StatusConflict)
+			return
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO cart_items(cart_id,sku_id,print_name,quantity) VALUES($1,$2,$3,$4) ON CONFLICT(cart_id,sku_id,print_name) DO UPDATE SET quantity=EXCLUDED.quantity,updated_at=now()`, cartID, skuID, printName, line+qty); err != nil {
+			fail(err)
+			return
+		}
 	}
-	if err != nil {
-		http.Error(w, "Unable to update cart", 500)
+	if err := tx.Commit(ctx); err != nil {
+		fail(err)
 		return
 	}
 	http.Redirect(w, r, "/cart", http.StatusSeeOther)
@@ -141,8 +163,11 @@ func (s *Server) checkoutPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/cart", http.StatusSeeOther)
 		return
 	}
-	data := map[string]any{"Cart": v, "IdempotencyKey": randomHex(16)}
-	s.render(w, "checkout.html", pageData{Title: "Checkout — " + s.site.Name, User: currentUser(r), Data: data})
+	name, phone, address := currentUser(r).FullName, "", ""
+	// Delivery details from the last order save typing. No earlier order is fine.
+	_ = s.db.QueryRow(r.Context(), `SELECT shipping_name,shipping_phone,shipping_address FROM orders WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`, currentUser(r).ID).Scan(&name, &phone, &address)
+	data := map[string]any{"Cart": v, "IdempotencyKey": randomHex(16), "Name": name, "Phone": phone, "Address": address}
+	s.render(w, "checkout.html", pageData{Title: "Checkout — " + s.cfg().Name, User: currentUser(r), Data: data})
 }
 func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
@@ -170,7 +195,7 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Checkout unavailable", http.StatusInternalServerError)
 		return
 	}
-	rows, err := tx.Query(r.Context(), `SELECT s.id,p.name,s.sku_code,s.display_name,sp.amount_minor,ci.quantity,i.on_hand,i.reserved FROM carts c JOIN cart_items ci ON ci.cart_id=c.id JOIN skus s ON s.id=ci.sku_id JOIN products p ON p.id=s.product_id JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL JOIN inventory_stock i ON i.sku_id=s.id WHERE c.user_id=$1 AND p.status='published' AND s.status='active' ORDER BY s.id FOR UPDATE OF i`, u.ID)
+	rows, err := tx.Query(r.Context(), `SELECT s.id,p.name,s.sku_code,s.display_name,sp.amount_minor,ci.quantity,i.on_hand,i.reserved,ci.print_name FROM carts c JOIN cart_items ci ON ci.cart_id=c.id JOIN skus s ON s.id=ci.sku_id JOIN products p ON p.id=s.product_id JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL JOIN inventory_stock i ON i.sku_id=s.id WHERE c.user_id=$1 AND p.status='published' AND s.status='active' ORDER BY s.id,ci.print_name FOR UPDATE OF i`, u.ID)
 	if err != nil {
 		http.Error(w, "Checkout unavailable", 500)
 		return
@@ -178,19 +203,22 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	type locked struct {
 		id                     int64
 		product, code, variant string
+		printName              string
 		price                  int64
 		qty, onHand, reserved  int
 	}
 	var items []locked
 	var subtotal int64
+	wanted := map[int64]int{}
 	for rows.Next() {
 		var x locked
-		if err := rows.Scan(&x.id, &x.product, &x.code, &x.variant, &x.price, &x.qty, &x.onHand, &x.reserved); err != nil {
+		if err := rows.Scan(&x.id, &x.product, &x.code, &x.variant, &x.price, &x.qty, &x.onHand, &x.reserved, &x.printName); err != nil {
 			rows.Close()
 			http.Error(w, "Checkout unavailable", 500)
 			return
 		}
-		if x.qty > x.onHand-x.reserved {
+		wanted[x.id] += x.qty
+		if wanted[x.id] > x.onHand-x.reserved {
 			rows.Close()
 			http.Error(w, "An item is no longer available in that quantity", 409)
 			return
@@ -234,7 +262,7 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, x := range items {
-		if _, err = tx.Exec(r.Context(), `INSERT INTO order_items(order_id,sku_id,sku_code,product_name,variant_name,unit_price_minor,quantity,line_total_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, orderID, x.id, x.code, x.product, x.variant, x.price, x.qty, x.price*int64(x.qty)); err != nil {
+		if _, err = tx.Exec(r.Context(), `INSERT INTO order_items(order_id,sku_id,sku_code,product_name,variant_name,unit_price_minor,quantity,line_total_minor,print_name) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, orderID, x.id, x.code, x.product, x.variant, x.price, x.qty, x.price*int64(x.qty), x.printName); err != nil {
 			http.Error(w, "Unable to place order", http.StatusInternalServerError)
 			return
 		}
@@ -273,7 +301,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load orders", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "orders.html", pageData{Title: "Your orders — " + s.site.Name, User: currentUser(r), Data: orders})
+	s.render(w, "orders.html", pageData{Title: "Your orders — " + s.cfg().Name, User: currentUser(r), Data: orders})
 }
 func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 	var o OrderView
@@ -286,7 +314,7 @@ func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load order", 500)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT sku_id,product_name,variant_name,unit_price_minor,quantity,line_total_minor FROM order_items WHERE order_id=(SELECT id FROM orders WHERE order_number=$1) ORDER BY id`, o.Number)
+	rows, err := s.db.Query(r.Context(), `SELECT sku_id,product_name,variant_name,unit_price_minor,quantity,line_total_minor,print_name FROM order_items WHERE order_id=(SELECT id FROM orders WHERE order_number=$1) ORDER BY id`, o.Number)
 	if err != nil {
 		http.Error(w, "Unable to load order items", http.StatusInternalServerError)
 		return
@@ -294,7 +322,7 @@ func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var x CartItem
-		if err := rows.Scan(&x.SKUID, &x.Product, &x.Variant, &x.UnitPrice, &x.Quantity, &x.LineTotal); err != nil {
+		if err := rows.Scan(&x.SKUID, &x.Product, &x.Variant, &x.UnitPrice, &x.Quantity, &x.LineTotal, &x.PrintName); err != nil {
 			http.Error(w, "Unable to load order items", http.StatusInternalServerError)
 			return
 		}
@@ -305,7 +333,7 @@ func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.State = orderState{Status: o.Status, Payment: o.PaymentStatus, PaymentMethod: o.PaymentMethod, CODRequest: o.CODRequest}
-	s.render(w, "order.html", pageData{Title: fmt.Sprintf("Order %s — %s", o.Number, s.site.Name), User: currentUser(r), Data: o})
+	s.render(w, "order.html", pageData{Title: fmt.Sprintf("Order %s — %s", o.Number, s.cfg().Name), User: currentUser(r), Data: o})
 }
 
 func (s *Server) cancelOrder(w http.ResponseWriter, r *http.Request) {

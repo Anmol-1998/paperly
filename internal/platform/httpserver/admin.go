@@ -10,7 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type AdminStats struct{ Products, Published, Orders, Customers, LowStock int }
+type AdminStats struct {
+	Products, Published, Orders, Customers, LowStock int
+	Asking, ToPack, ToSend, CashDue                  int
+	Received                                         int64
+}
 type AdminOrder struct {
 	Number, CustomerName, CustomerEmail, Status, PaymentStatus string
 	Total                                                      int64
@@ -32,8 +36,10 @@ type AdminProduct struct {
 }
 type AdminProductView struct {
 	AdminProduct
-	Description string
-	SKUs        []SKUView
+	Description    string
+	Personalisable bool
+	CustomImage    bool
+	SKUs           []SKUView
 }
 type SelectOption struct {
 	ID         int64
@@ -45,17 +51,18 @@ var skuPattern = regexp.MustCompile(`^[A-Z0-9]+(?:-[A-Z0-9]+)*$`)
 
 func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	var x AdminStats
-	if err := s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM products),(SELECT count(*) FROM products WHERE status='published'),(SELECT count(*) FROM orders),(SELECT count(*) FROM users WHERE role='customer'),(SELECT count(*) FROM inventory_stock WHERE on_hand-reserved<=5)`).Scan(&x.Products, &x.Published, &x.Orders, &x.Customers, &x.LowStock); err != nil {
+	if err := s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM products),(SELECT count(*) FROM products WHERE status='published'),(SELECT count(*) FROM orders),(SELECT count(*) FROM users WHERE role='customer'),(SELECT count(*) FROM inventory_stock WHERE on_hand-reserved<=5),(SELECT count(*) FROM orders WHERE status='placed' AND cod_request='requested'),(SELECT count(*) FROM orders WHERE status='placed' AND (payment_status='paid' OR payment_method='cod')),(SELECT count(*) FROM orders WHERE status='processing'),(SELECT count(*) FROM orders WHERE payment_method='cod' AND payment_status='pending' AND status IN ('shipped','delivered')),(SELECT COALESCE(sum(total_minor),0) FROM orders WHERE payment_status='paid' AND created_at>now()-interval '30 days')::bigint`).Scan(&x.Products, &x.Published, &x.Orders, &x.Customers, &x.LowStock, &x.Asking, &x.ToPack, &x.ToSend, &x.CashDue, &x.Received); err != nil {
 		s.logger.Error("admin dashboard query", "error", err)
 		http.Error(w, "Unable to load dashboard", 500)
 		return
 	}
-	s.render(w, "admin_dashboard.html", pageData{Title: "Admin dashboard — " + s.site.Name, User: currentUser(r), Data: x})
+	s.render(w, "admin_dashboard.html", pageData{Title: "Admin dashboard — " + s.cfg().Name, User: currentUser(r), Data: x})
 }
 
 func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1 OR ($1='cod' AND o.status='placed' AND o.cod_request='requested')) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status)
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1 OR ($1='cod' AND o.status='placed' AND o.cod_request='requested')) AND ($2='' OR strpos(lower(o.order_number||' '||u.full_name||' '||u.email::text||' '||o.shipping_phone),lower($2))>0) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status, q)
 	if err != nil {
 		http.Error(w, "Unable to load orders", 500)
 		return
@@ -74,7 +81,7 @@ func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load orders", 500)
 		return
 	}
-	s.render(w, "admin_orders.html", pageData{Title: "Orders — " + s.site.Name + " Admin", User: currentUser(r), Data: map[string]any{"Orders": orders, "Status": status}})
+	s.render(w, "admin_orders.html", pageData{Title: "Orders — " + s.cfg().Name + " Admin", User: currentUser(r), Data: map[string]any{"Orders": orders, "Status": status, "Query": q}})
 }
 
 func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +95,7 @@ func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load order", http.StatusInternalServerError)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT sku_id,product_name,variant_name,unit_price_minor,quantity,line_total_minor FROM order_items WHERE order_id=(SELECT id FROM orders WHERE order_number=$1) ORDER BY id`, order.Number)
+	rows, err := s.db.Query(r.Context(), `SELECT sku_id,product_name,variant_name,unit_price_minor,quantity,line_total_minor,print_name FROM order_items WHERE order_id=(SELECT id FROM orders WHERE order_number=$1) ORDER BY id`, order.Number)
 	if err != nil {
 		http.Error(w, "Unable to load order", 500)
 		return
@@ -96,7 +103,7 @@ func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var item CartItem
-		if err := rows.Scan(&item.SKUID, &item.Product, &item.Variant, &item.UnitPrice, &item.Quantity, &item.LineTotal); err != nil {
+		if err := rows.Scan(&item.SKUID, &item.Product, &item.Variant, &item.UnitPrice, &item.Quantity, &item.LineTotal, &item.PrintName); err != nil {
 			http.Error(w, "Unable to load order items", http.StatusInternalServerError)
 			return
 		}
@@ -111,7 +118,7 @@ func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load order history", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "admin_order.html", pageData{Title: "Order " + order.Number + " — " + s.site.Name + " Admin", User: currentUser(r), Data: order})
+	s.render(w, "admin_order.html", pageData{Title: "Order " + order.Number + " — " + s.cfg().Name + " Admin", User: currentUser(r), Data: order})
 }
 
 func (s *Server) adminOrderUpdate(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +207,7 @@ func validOrderTransition(current, requested string) bool {
 	}
 }
 func (s *Server) adminProducts(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,p.primary_image_filename,count(s.id)::int,COALESCE(sum(i.on_hand-i.reserved),0)::int FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id LEFT JOIN skus s ON s.product_id=p.id LEFT JOIN inventory_stock i ON i.sku_id=s.id GROUP BY p.id,b.name,c.name ORDER BY p.updated_at DESC LIMIT 100`)
+	rows, err := s.db.Query(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),count(s.id)::int,COALESCE(sum(i.on_hand-i.reserved),0)::int FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id LEFT JOIN skus s ON s.product_id=p.id LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE $1='' OR strpos(lower(p.name),lower($1))>0 OR strpos(lower(b.name),lower($1))>0 GROUP BY p.id,b.name,c.name ORDER BY p.updated_at DESC,p.id DESC LIMIT 100`, strings.TrimSpace(r.URL.Query().Get("q")))
 	if err != nil {
 		http.Error(w, "Unable to load products", 500)
 		return
@@ -219,7 +226,7 @@ func (s *Server) adminProducts(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load products", 500)
 		return
 	}
-	s.render(w, "admin_products.html", pageData{Title: "Products — " + s.site.Name + " Admin", User: currentUser(r), Data: products})
+	s.render(w, "admin_products.html", pageData{Title: "Products — " + s.cfg().Name + " Admin", User: currentUser(r), Data: map[string]any{"Products": products, "Query": r.URL.Query().Get("q")}})
 }
 func (s *Server) adminProductNew(w http.ResponseWriter, r *http.Request) {
 	data := AdminNewProduct{}
@@ -263,19 +270,22 @@ func (s *Server) adminProductNew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows.Close()
-	s.render(w, "admin_new_product.html", pageData{Title: "Add product — " + s.site.Name + " Admin", User: currentUser(r), Data: data})
+	s.render(w, "admin_new_product.html", pageData{Title: "Add product — " + s.cfg().Name + " Admin", User: currentUser(r), Data: data})
 }
 func (s *Server) adminProductCreate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
-	slug := strings.ToLower(strings.TrimSpace(r.FormValue("slug")))
+	slug := slugify(r.FormValue("slug"))
+	if slug == "" {
+		slug = slugify(name)
+	}
 	description := strings.TrimSpace(r.FormValue("description"))
 	sku := strings.ToUpper(strings.TrimSpace(r.FormValue("sku_code")))
 	variant := strings.TrimSpace(r.FormValue("variant_name"))
 	categoryID, e1 := parseID(r.FormValue("category_id"))
 	brandID, e2 := parseID(r.FormValue("brand_id"))
-	price, e3 := strconv.ParseInt(r.FormValue("price_minor"), 10, 64)
+	price, priceOK := priceField(r, "price")
 	stock, ok := intField(r, "stock", 0, 1000000)
-	if len(name) < 2 || len(name) > 200 || !regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`).MatchString(slug) || len(description) > 3000 || !skuPattern.MatchString(sku) || len(variant) < 1 || e1 != nil || e2 != nil || e3 != nil || price < 1 || !ok {
+	if len(name) < 2 || len(name) > 200 || !slugPattern.MatchString(slug) || len(description) > 3000 || !skuPattern.MatchString(sku) || len(variant) < 1 || e1 != nil || e2 != nil || !priceOK || !ok {
 		http.Error(w, "Check the product fields and try again", 400)
 		return
 	}
@@ -296,7 +306,7 @@ func (s *Server) adminProductCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid brand", 400)
 		return
 	}
-	err = tx.QueryRow(r.Context(), `INSERT INTO products(category_id,brand_id,name,slug,description,status,primary_image_filename) VALUES($1,$2,$3,$4,$5,'draft','category-'||$6||'.png') RETURNING id`, categoryID, brandID, name, slug, description, categorySlug).Scan(&productID)
+	err = tx.QueryRow(r.Context(), `INSERT INTO products(category_id,brand_id,name,slug,description,status,primary_image_filename,personalisable) VALUES($1,$2,$3,$4,$5,'draft',$6,$7) RETURNING id`, categoryID, brandID, name, slug, description, categoryImage(categorySlug), r.FormValue("personalisable") != "").Scan(&productID)
 	if err != nil {
 		http.Error(w, "Product name or slug already exists", 409)
 		return
@@ -331,7 +341,7 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p AdminProductView
-	err = s.db.QueryRow(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,p.primary_image_filename,p.description FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.id=$1`, id).Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.Description)
+	err = s.db.QueryRow(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),p.description,p.personalisable,p.image_media_id IS NOT NULL FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.id=$1`, id).Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.Description, &p.Personalisable, &p.CustomImage)
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -358,13 +368,14 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "admin_product.html", pageData{Title: p.Name + " — " + s.site.Name + " Admin", User: currentUser(r), Data: p})
+	s.render(w, "admin_product.html", pageData{Title: p.Name + " — " + s.cfg().Name + " Admin", User: currentUser(r), Data: p})
 }
 func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 	id, err := parseID(r.PathValue("id"))
 	status := r.FormValue("status")
 	description := strings.TrimSpace(r.FormValue("description"))
-	if err != nil || (status != "draft" && status != "published" && status != "archived") {
+	name := strings.TrimSpace(r.FormValue("name"))
+	if err != nil || len(name) < 2 || len(name) > 200 || len(description) > 3000 || (status != "draft" && status != "published" && status != "archived") {
 		http.Error(w, "Invalid product update", 400)
 		return
 	}
@@ -385,7 +396,7 @@ func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tag, err := tx.Exec(r.Context(), `UPDATE products SET description=$2,status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,now()) ELSE NULL END,updated_at=now() WHERE id=$1`, id, description, status)
+	tag, err := tx.Exec(r.Context(), `UPDATE products SET name=$4,personalisable=$5,description=$2,status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,now()) ELSE NULL END,updated_at=now() WHERE id=$1`, id, description, status, name, r.FormValue("personalisable") != "")
 	if err != nil || tag.RowsAffected() != 1 {
 		http.Error(w, "Unable to update product", 500)
 		return
@@ -403,8 +414,8 @@ func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) adminInventoryUpdate(w http.ResponseWriter, r *http.Request) {
 	skuID, err := parseID(r.PathValue("skuID"))
 	onHand, ok := intField(r, "on_hand", 0, 1000000)
-	price, priceErr := strconv.ParseInt(strings.TrimSpace(r.FormValue("price_minor")), 10, 64)
-	if err != nil || !ok || priceErr != nil || price < 1 {
+	price, priceOK := priceField(r, "price")
+	if err != nil || !ok || !priceOK {
 		http.Error(w, "Invalid stock or price", 400)
 		return
 	}

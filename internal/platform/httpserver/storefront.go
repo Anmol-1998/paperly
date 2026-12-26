@@ -35,8 +35,9 @@ type SKUView struct {
 }
 type ProductView struct {
 	ProductCard
-	Description string
-	SKUs        []SKUView
+	Description    string
+	Personalisable bool
+	SKUs           []SKUView
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +50,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	const limit = 24
 	offset := (page - 1) * limit
-	rows, err := s.db.Query(r.Context(), `SELECT p.id,p.name,p.slug,b.name,c.name,p.primary_image_filename,COALESCE(MIN(sp.amount_minor),0),COALESCE(SUM(GREATEST(i.on_hand-i.reserved,0)),0)::int FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id JOIN skus s ON s.product_id=p.id AND s.status='active' JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE p.status='published' AND ($1='' OR p.name ILIKE '%%'||$1||'%%' OR b.name ILIKE '%%'||$1||'%%') AND ($2='' OR c.slug=$2) GROUP BY p.id,b.name,c.name ORDER BY p.published_at DESC,p.id DESC LIMIT $3 OFFSET $4`, q, category, limit+1, offset)
+	rows, err := s.db.Query(r.Context(), `SELECT p.id,p.name,p.slug,b.name,c.name,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),COALESCE(MIN(sp.amount_minor),0),COALESCE(SUM(GREATEST(i.on_hand-i.reserved,0)),0)::int FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id JOIN skus s ON s.product_id=p.id AND s.status='active' JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE p.status='published' AND ($1='' OR p.name ILIKE '%%'||$1||'%%' OR b.name ILIKE '%%'||$1||'%%') AND ($2='' OR c.slug=$2) GROUP BY p.id,b.name,c.name ORDER BY p.published_at DESC,p.id DESC LIMIT $3 OFFSET $4`, q, category, limit+1, offset)
 	if err != nil {
 		s.logger.Error("catalog query", "error", err)
 		http.Error(w, "Unable to load the shop", 500)
@@ -97,7 +98,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load categories", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "home.html", pageData{Title: s.site.Name + " — thoughtful stationery", Description: s.site.Description, User: currentUser(r), Data: data})
+	s.render(w, "home.html", pageData{Title: s.cfg().Name + " — thoughtful stationery", Description: s.cfg().Description, User: currentUser(r), Data: data})
 }
 
 func cataloguePage(raw string) (int, error) {
@@ -130,7 +131,7 @@ func cataloguePageURL(query, category string, page int) string {
 
 func (s *Server) productDetail(w http.ResponseWriter, r *http.Request) {
 	var p ProductView
-	err := s.db.QueryRow(r.Context(), `SELECT p.id,p.name,p.slug,b.name,c.name,p.primary_image_filename,p.description FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.slug=$1 AND p.status='published'`, r.PathValue("slug")).Scan(&p.ID, &p.Name, &p.Slug, &p.Brand, &p.Category, &p.Image, &p.Description)
+	err := s.db.QueryRow(r.Context(), `SELECT p.id,p.name,p.slug,b.name,c.name,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),p.description,p.personalisable FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.slug=$1 AND p.status='published'`, r.PathValue("slug")).Scan(&p.ID, &p.Name, &p.Slug, &p.Brand, &p.Category, &p.Image, &p.Description, &p.Personalisable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -161,7 +162,7 @@ func (s *Server) productDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load product", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "product.html", pageData{Title: p.Name + " — " + s.site.Name, Description: p.Description, User: currentUser(r), Data: p})
+	s.render(w, "product.html", pageData{Title: p.Name + " — " + s.cfg().Name, Description: p.Description, User: currentUser(r), Data: p})
 }
 
 func intField(r *http.Request, name string, min, max int) (int, bool) {

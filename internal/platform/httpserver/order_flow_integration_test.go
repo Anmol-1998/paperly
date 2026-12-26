@@ -173,7 +173,7 @@ func TestAdminCanSaveStockPriceAndProduct(t *testing.T) {
 		r.SetPathValue("skuID", itoa(fixture.skuID))
 		server.adminInventoryUpdate(w, r)
 	}
-	if got := serveAsUser(stock, fixture.userID, http.MethodPost, "/", url.Values{"on_hand": {"9"}, "price_minor": {"12500"}, "next": {"/admin"}}, ""); got.Code != done {
+	if got := serveAsUser(stock, fixture.userID, http.MethodPost, "/", url.Values{"on_hand": {"9"}, "price": {"125"}, "next": {"/admin"}}, ""); got.Code != done {
 		t.Fatalf("save stock = %d: %s", got.Code, got.Body)
 	}
 	var productID int64
@@ -184,7 +184,7 @@ func TestAdminCanSaveStockPriceAndProduct(t *testing.T) {
 		r.SetPathValue("id", itoa(productID))
 		server.adminProductUpdate(w, r)
 	}
-	if got := serveAsUser(product, fixture.userID, http.MethodPost, "/", url.Values{"status": {"published"}, "description": {"Updated"}}, ""); got.Code != done {
+	if got := serveAsUser(product, fixture.userID, http.MethodPost, "/", url.Values{"status": {"published"}, "description": {"Updated"}, "name": {"Renamed " + itoa(productID)}}, ""); got.Code != done {
 		t.Fatalf("save product = %d: %s", got.Code, got.Body)
 	}
 }

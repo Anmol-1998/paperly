@@ -24,7 +24,7 @@ func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	s.render(w, "auth.html", pageData{Title: "Create account — " + s.site.Name, Description: "Create your " + s.site.Name + " account", Data: map[string]any{"Mode": "register", "Next": safeNext(r.URL.Query().Get("next"))}})
+	s.render(w, "auth.html", pageData{Title: "Create account — " + s.cfg().Name, Description: "Create your " + s.cfg().Name + " account", Data: map[string]any{"Mode": "register", "Next": safeNext(r.URL.Query().Get("next"))}})
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	errMsg := validateRegistration(name, email, password)
 	if errMsg != "" {
-		s.render(w, "auth.html", pageData{Title: "Create account — " + s.site.Name, Error: errMsg, Data: map[string]any{"Mode": "register", "FullName": name, "Email": email, "Next": safeNext(r.FormValue("next"))}})
+		s.render(w, "auth.html", pageData{Title: "Create account — " + s.cfg().Name, Error: errMsg, Data: map[string]any{"Mode": "register", "FullName": name, "Email": email, "Next": safeNext(r.FormValue("next"))}})
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -49,7 +49,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			s.render(w, "auth.html", pageData{Title: "Create account — " + s.site.Name, Error: "An account with that email already exists.", Data: map[string]any{"Mode": "register", "FullName": name, "Email": email}})
+			s.render(w, "auth.html", pageData{Title: "Create account — " + s.cfg().Name, Error: "An account with that email already exists.", Data: map[string]any{"Mode": "register", "FullName": name, "Email": email}})
 			return
 		}
 		s.logger.Error("register account", "error", err)
@@ -70,7 +70,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	s.render(w, "auth.html", pageData{Title: "Welcome back — " + s.site.Name, Description: "Sign in to your " + s.site.Name + " account", Data: map[string]any{"Mode": "login", "Next": safeNext(r.URL.Query().Get("next"))}})
+	s.render(w, "auth.html", pageData{Title: "Welcome back — " + s.cfg().Name, Description: "Sign in to your " + s.cfg().Name + " account", Data: map[string]any{"Mode": "login", "Next": safeNext(r.URL.Query().Get("next"))}})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +85,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	err := s.db.QueryRow(r.Context(), `SELECT id,password_hash,is_active FROM users WHERE email=$1`, email).Scan(&id, &hash, &active)
 	if err != nil || !active || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
 		time.Sleep(250 * time.Millisecond)
-		s.render(w, "auth.html", pageData{Title: "Welcome back — " + s.site.Name, Error: "Email or password is incorrect.", Data: map[string]any{"Mode": "login", "Email": email, "Next": safeNext(r.FormValue("next"))}})
+		s.render(w, "auth.html", pageData{Title: "Welcome back — " + s.cfg().Name, Error: "Email or password is incorrect.", Data: map[string]any{"Mode": "login", "Email": email, "Next": safeNext(r.FormValue("next"))}})
 		return
 	}
 	if err := s.createSession(w, r, id); err != nil {
