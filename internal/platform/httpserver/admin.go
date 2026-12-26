@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -11,9 +12,9 @@ import (
 )
 
 type AdminStats struct {
-	Products, Published, Orders, Customers, LowStock int
-	Asking, ToPack, ToSend, CashDue, RefundDue       int
-	Received                                         int64
+	Products, Published, Orders, Customers, LowStock       int
+	Asking, ToPack, ToSend, CashDue, RefundDue, Businesses int
+	Received                                               int64
 }
 type AdminOrder struct {
 	Number, CustomerName, CustomerEmail, Status, PaymentStatus string
@@ -28,6 +29,8 @@ type AdminOrderView struct {
 	Items                                        []CartItem
 	State                                        orderState
 	History                                      []OrderEvent
+	Company, PONumber                            string
+	HasInvoice                                   bool
 }
 type AdminProduct struct {
 	ID                                   int64
@@ -39,6 +42,8 @@ type AdminProductView struct {
 	Description    string
 	Personalisable bool
 	CustomImage    bool
+	GSTRate        *int
+	HSN            string
 	SKUs           []SKUView
 }
 type SelectOption struct {
@@ -47,11 +52,12 @@ type SelectOption struct {
 }
 type AdminNewProduct struct{ Categories, Brands []SelectOption }
 
+var hsnPattern = regexp.MustCompile(`^([0-9]{4,8})?$`)
 var skuPattern = regexp.MustCompile(`^[A-Z0-9]+(?:-[A-Z0-9]+)*$`)
 
 func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	var x AdminStats
-	if err := s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM products),(SELECT count(*) FROM products WHERE status='published'),(SELECT count(*) FROM orders),(SELECT count(*) FROM users WHERE role='customer'),(SELECT count(*) FROM inventory_stock WHERE on_hand-reserved<=5),(SELECT count(*) FROM orders WHERE status='placed' AND cod_request='requested'),(SELECT count(*) FROM orders WHERE status='placed' AND (payment_status='paid' OR (payment_method='cod' AND payment_status<>'refunded'))),(SELECT count(*) FROM orders WHERE status='processing'),(SELECT count(*) FROM orders WHERE payment_method='cod' AND payment_status='pending' AND status IN ('shipped','delivered')),(SELECT count(*) FROM orders WHERE status IN ('cancelled','returned') AND payment_status='paid'),(SELECT COALESCE(sum(total_minor),0) FROM orders WHERE payment_status='paid' AND created_at>now()-interval '30 days')::bigint`).Scan(&x.Products, &x.Published, &x.Orders, &x.Customers, &x.LowStock, &x.Asking, &x.ToPack, &x.ToSend, &x.CashDue, &x.RefundDue, &x.Received); err != nil {
+	if err := s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM products),(SELECT count(*) FROM products WHERE status='published'),(SELECT count(*) FROM orders),(SELECT count(*) FROM users WHERE role='customer'),(SELECT count(*) FROM inventory_stock WHERE on_hand-reserved<=5),(SELECT count(*) FROM orders WHERE status='placed' AND cod_request='requested'),(SELECT count(*) FROM orders WHERE status='placed' AND (payment_status='paid' OR (payment_method='cod' AND payment_status<>'refunded'))),(SELECT count(*) FROM orders WHERE status='processing'),(SELECT count(*) FROM orders WHERE payment_method='cod' AND payment_status='pending' AND status IN ('shipped','delivered')),(SELECT count(*) FROM orders WHERE status IN ('cancelled','returned') AND payment_status='paid'),(SELECT count(*) FROM companies WHERE status='waiting'),(SELECT COALESCE(sum(total_minor),0) FROM orders WHERE payment_status='paid' AND created_at>now()-interval '30 days')::bigint`).Scan(&x.Products, &x.Published, &x.Orders, &x.Customers, &x.LowStock, &x.Asking, &x.ToPack, &x.ToSend, &x.CashDue, &x.RefundDue, &x.Businesses, &x.Received); err != nil {
 		s.logger.Error("admin dashboard query", "error", err)
 		http.Error(w, "Unable to load dashboard", 500)
 		return
@@ -86,7 +92,7 @@ func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 	var order AdminOrderView
-	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,o.payment_method,o.cod_request,o.courier_tracking,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.PaymentMethod, &order.CODRequest, &order.Tracking, &order.ItemCount)
+	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,o.payment_method,o.cod_request,o.courier_tracking,o.company_name,o.po_number,EXISTS(SELECT 1 FROM invoices i WHERE i.order_id=o.id),count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.PaymentMethod, &order.CODRequest, &order.Tracking, &order.Company, &order.PONumber, &order.HasInvoice, &order.ItemCount)
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -172,6 +178,14 @@ func (s *Server) adminOrderUpdate(w http.ResponseWriter, r *http.Request) {
 	if requested == "shipped" {
 		if err := shipOrderStock(r.Context(), tx, orderID); err != nil {
 			http.Error(w, "Inventory reservation is inconsistent", http.StatusConflict)
+			return
+		}
+		// A parcel can be sent before the tax details are filled in. The invoice
+		// can then be made later from the order page.
+		var problem invoiceProblem
+		if err := s.issueInvoice(r.Context(), tx, orderID); err != nil && !errors.As(err, &problem) {
+			s.logger.Error("make invoice", "error", err)
+			http.Error(w, "Unable to make the invoice", http.StatusInternalServerError)
 			return
 		}
 	}
@@ -349,7 +363,7 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p AdminProductView
-	err = s.db.QueryRow(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),p.description,p.personalisable,p.image_media_id IS NOT NULL FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.id=$1`, id).Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.Description, &p.Personalisable, &p.CustomImage)
+	err = s.db.QueryRow(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),p.description,p.personalisable,p.image_media_id IS NOT NULL,p.gst_rate_bp,p.hsn_code FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.id=$1`, id).Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.Description, &p.Personalisable, &p.CustomImage, &p.GSTRate, &p.HSN)
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -358,7 +372,7 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load product", http.StatusInternalServerError)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT s.id,s.sku_code,s.display_name,sp.amount_minor,COALESCE(i.on_hand-i.reserved,0)::int,COALESCE(i.on_hand,0)::int FROM skus s JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE s.product_id=$1 ORDER BY s.display_name`, id)
+	rows, err := s.db.Query(r.Context(), `SELECT s.id,s.sku_code,s.display_name,sp.amount_minor,COALESCE(i.on_hand-i.reserved,0)::int,COALESCE(i.on_hand,0)::int,COALESCE(sw.amount_minor,0),COALESCE(sw.min_quantity,0) FROM skus s JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id LEFT JOIN sku_wholesale sw ON sw.sku_id=s.id WHERE s.product_id=$1 ORDER BY s.display_name`, id)
 	if err != nil {
 		http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
 		return
@@ -366,7 +380,7 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var v SKUView
-		if err := rows.Scan(&v.ID, &v.Code, &v.Name, &v.Price, &v.Available, &v.OnHand); err != nil {
+		if err := rows.Scan(&v.ID, &v.Code, &v.Name, &v.Price, &v.Available, &v.OnHand, &v.Wholesale.Price, &v.Wholesale.From); err != nil {
 			http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
 			return
 		}
@@ -387,6 +401,21 @@ func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid product update", 400)
 		return
 	}
+	var gstRate *int
+	hsn := strings.TrimSpace(r.FormValue("hsn_code"))
+	if text := strings.TrimSpace(r.FormValue("gst_rate")); text != "" {
+		rate, err := parseRupees(text) // The same two-decimal format works for a percentage.
+		if err != nil || rate > 5000 {
+			http.Error(w, "The GST rate must be a percentage such as 5 or 18", http.StatusBadRequest)
+			return
+		}
+		value := int(rate)
+		gstRate = &value
+	}
+	if !hsnPattern.MatchString(hsn) {
+		http.Error(w, "The HSN code must be 4 to 8 digits", http.StatusBadRequest)
+		return
+	}
 	tx, err := s.db.BeginTx(r.Context(), pgx.TxOptions{})
 	if err != nil {
 		http.Error(w, "Unable to update product", http.StatusInternalServerError)
@@ -404,7 +433,7 @@ func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tag, err := tx.Exec(r.Context(), `UPDATE products SET name=$4,personalisable=$5,description=$2,status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,now()) ELSE NULL END,updated_at=now() WHERE id=$1`, id, description, status, name, r.FormValue("personalisable") != "")
+	tag, err := tx.Exec(r.Context(), `UPDATE products SET name=$4,personalisable=$5,gst_rate_bp=$6,hsn_code=$7,description=$2,status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,now()) ELSE NULL END,updated_at=now() WHERE id=$1`, id, description, status, name, r.FormValue("personalisable") != "", gstRate, hsn)
 	if err != nil || tag.RowsAffected() != 1 {
 		http.Error(w, "Unable to update product", 500)
 		return
@@ -426,6 +455,16 @@ func (s *Server) adminInventoryUpdate(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !ok || !priceOK {
 		http.Error(w, "Invalid stock or price", 400)
 		return
+	}
+	var wholesale Wholesale
+	if strings.TrimSpace(r.FormValue("wholesale_price")) != "" {
+		var priceOK, fromOK bool
+		wholesale.Price, priceOK = priceField(r, "wholesale_price")
+		wholesale.From, fromOK = intField(r, "wholesale_from", 2, maxBusinessQuantity)
+		if !priceOK || !fromOK || wholesale.Price >= price {
+			http.Error(w, "The wholesale price must be below the normal price, from a quantity of 2 or more", http.StatusBadRequest)
+			return
+		}
 	}
 	tx, err := s.db.BeginTx(r.Context(), pgx.TxOptions{})
 	if err != nil {
@@ -452,6 +491,10 @@ func (s *Server) adminInventoryUpdate(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unable to save price", 500)
 			return
 		}
+	}
+	if err = saveWholesale(r.Context(), tx, skuID, wholesale); err != nil {
+		http.Error(w, "Unable to save wholesale price", http.StatusInternalServerError)
+		return
 	}
 	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'inventory.updated','sku',$2,jsonb_build_object('on_hand',$3::int,'price_minor',$4::bigint))`, currentUser(r).ID, skuID, onHand, price); err != nil {
 		http.Error(w, "Unable to record inventory update", 500)

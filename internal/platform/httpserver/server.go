@@ -62,6 +62,7 @@ type SiteConfig struct {
 	Font              string
 	LogoMedia         int64
 	HeroMedia         int64
+	SellerGSTIN       string
 }
 
 // HoldText describes the unpaid-order hold time for customers.
@@ -98,6 +99,8 @@ func DefaultSiteConfig() SiteConfig {
 type User struct {
 	ID                               int64
 	Email, FullName, Role, CSRFToken string
+	CompanyID                        *int64
+	Business                         bool // An approved business account.
 }
 type contextKey string
 
@@ -154,6 +157,8 @@ func loadTemplates(pattern string) *template.Template {
 	funcs := template.FuncMap{
 		"money":       formatMoney,
 		"rupees":      rupees,
+		"states":      stateOptions,
+		"rate":        func(bp *int) string { return rupees(int64(*bp)) },
 		"initials":    initials,
 		"firstLetter": firstLetter,
 		"split":       strings.Split,
@@ -221,6 +226,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/products/{id}", s.requireAdmin(s.verifyCSRF(s.adminProductUpdate)))
 	mux.HandleFunc("POST /admin/products/{id}/image", s.requireAdmin(s.verifyCSRF(s.adminProductImage)))
 	mux.HandleFunc("POST /admin/products/{id}/variants", s.requireAdmin(s.verifyCSRF(s.adminVariantCreate)))
+	mux.HandleFunc("GET /business", s.requireUser(s.businessPage))
+	mux.HandleFunc("POST /business", s.requireUser(s.verifyCSRF(s.businessApply)))
+	mux.HandleFunc("GET /orders/{number}/invoice", s.requireUser(s.invoicePage))
+	mux.HandleFunc("POST /admin/orders/{number}/invoice", s.requireAdmin(s.verifyCSRF(s.adminInvoiceCreate)))
+	mux.HandleFunc("GET /admin/businesses", s.requireAdmin(s.adminBusinesses))
+	mux.HandleFunc("POST /admin/businesses/{id}", s.requireAdmin(s.verifyCSRF(s.adminBusinessDecide)))
 	mux.HandleFunc("GET /admin/settings", s.requireAdmin(s.adminSettingsPage))
 	mux.HandleFunc("POST /admin/settings", s.requireAdmin(s.verifyCSRF(s.adminSettingsSave)))
 	mux.HandleFunc("POST /admin/settings/{slot}/image", s.requireAdmin(s.verifyCSRF(s.adminSettingsImage)))
@@ -267,7 +278,7 @@ func (s *Server) loadUser(next http.Handler) http.Handler {
 		if err == nil && c.Value != "" && s.db != nil {
 			h := sha256.Sum256([]byte(c.Value))
 			u := &User{}
-			err = s.db.QueryRow(r.Context(), `SELECT u.id,u.email::text,u.full_name,u.role,ss.csrf_token FROM user_sessions ss JOIN users u ON u.id=ss.user_id WHERE ss.token_hash=$1 AND ss.expires_at>now() AND u.is_active`, h[:]).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.CSRFToken)
+			err = s.db.QueryRow(r.Context(), `SELECT u.id,u.email::text,u.full_name,u.role,ss.csrf_token,u.company_id,COALESCE(c.status='approved',false) FROM user_sessions ss JOIN users u ON u.id=ss.user_id LEFT JOIN companies c ON c.id=u.company_id WHERE ss.token_hash=$1 AND ss.expires_at>now() AND u.is_active`, h[:]).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.CSRFToken, &u.CompanyID, &u.Business)
 			if err == nil {
 				r = r.WithContext(context.WithValue(r.Context(), userKey, u))
 			}

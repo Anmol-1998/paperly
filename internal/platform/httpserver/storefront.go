@@ -15,6 +15,7 @@ type ProductCard struct {
 	Name, Slug, Brand, Category, Image string
 	Price                              int64
 	Available                          int
+	Wholesale                          int64
 }
 type HomeData struct {
 	Products        []ProductCard
@@ -32,6 +33,7 @@ type SKUView struct {
 	Price      int64
 	Available  int
 	OnHand     int
+	Wholesale  Wholesale
 }
 type ProductView struct {
 	ProductCard
@@ -50,7 +52,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	}
 	const limit = 24
 	offset := (page - 1) * limit
-	rows, err := s.db.Query(r.Context(), `SELECT p.id,p.name,p.slug,b.name,c.name,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),COALESCE(MIN(sp.amount_minor),0),COALESCE(SUM(GREATEST(i.on_hand-i.reserved,0)),0)::int FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id JOIN skus s ON s.product_id=p.id AND s.status='active' JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE p.status='published' AND ($1='' OR p.name ILIKE '%%'||$1||'%%' OR b.name ILIKE '%%'||$1||'%%') AND ($2='' OR c.slug=$2) GROUP BY p.id,b.name,c.name ORDER BY p.published_at DESC,p.id DESC LIMIT $3 OFFSET $4`, q, category, limit+1, offset)
+	rows, err := s.db.Query(r.Context(), `SELECT p.id,p.name,p.slug,b.name,c.name,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),COALESCE(MIN(sp.amount_minor),0),COALESCE(SUM(GREATEST(i.on_hand-i.reserved,0)),0)::int,COALESCE(MIN(sw.amount_minor),0) FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id JOIN skus s ON s.product_id=p.id AND s.status='active' JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id LEFT JOIN sku_wholesale sw ON sw.sku_id=s.id WHERE p.status='published' AND ($1='' OR p.name ILIKE '%%'||$1||'%%' OR b.name ILIKE '%%'||$1||'%%') AND ($2='' OR c.slug=$2) GROUP BY p.id,b.name,c.name ORDER BY p.published_at DESC,p.id DESC LIMIT $3 OFFSET $4`, q, category, limit+1, offset)
 	if err != nil {
 		s.logger.Error("catalog query", "error", err)
 		http.Error(w, "Unable to load the shop", 500)
@@ -60,7 +62,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	data := HomeData{Query: q, Category: category, Page: page, HasPrevious: page > 1}
 	for rows.Next() {
 		var p ProductCard
-		if err := rows.Scan(&p.ID, &p.Name, &p.Slug, &p.Brand, &p.Category, &p.Image, &p.Price, &p.Available); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Slug, &p.Brand, &p.Category, &p.Image, &p.Price, &p.Available, &p.Wholesale); err != nil {
 			http.Error(w, "Unable to load the shop", http.StatusInternalServerError)
 			return
 		}
@@ -140,7 +142,7 @@ func (s *Server) productDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load product", http.StatusInternalServerError)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT s.id,s.sku_code,s.display_name,sp.amount_minor,COALESCE(i.on_hand-i.reserved,0)::int FROM skus s JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id WHERE s.product_id=$1 AND s.status='active' ORDER BY s.display_name`, p.ID)
+	rows, err := s.db.Query(r.Context(), `SELECT s.id,s.sku_code,s.display_name,sp.amount_minor,COALESCE(i.on_hand-i.reserved,0)::int,COALESCE(sw.amount_minor,0),COALESCE(sw.min_quantity,0) FROM skus s JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id LEFT JOIN sku_wholesale sw ON sw.sku_id=s.id WHERE s.product_id=$1 AND s.status='active' ORDER BY s.display_name`, p.ID)
 	if err != nil {
 		http.Error(w, "Unable to load product", 500)
 		return
@@ -148,7 +150,7 @@ func (s *Server) productDetail(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var v SKUView
-		if err := rows.Scan(&v.ID, &v.Code, &v.Name, &v.Price, &v.Available); err != nil {
+		if err := rows.Scan(&v.ID, &v.Code, &v.Name, &v.Price, &v.Available, &v.Wholesale.Price, &v.Wholesale.From); err != nil {
 			http.Error(w, "Unable to load product", http.StatusInternalServerError)
 			return
 		}

@@ -109,6 +109,14 @@ var shopSettings = []shopSetting{
 		c.SupportEmail = v
 		return nil
 	}},
+	{key: "seller_gstin", get: func(c SiteConfig) string { return c.SellerGSTIN }, set: func(c *SiteConfig, v string) error {
+		v = strings.ToUpper(v)
+		if v != "" && !validGSTIN(v) {
+			return errors.New("that GSTIN does not look right, so check all 15 letters and numbers")
+		}
+		c.SellerGSTIN = v
+		return nil
+	}},
 	linkSetting("instagram", "Instagram link", func(c *SiteConfig) *string { return &c.Instagram }),
 	linkSetting("facebook", "Facebook link", func(c *SiteConfig) *string { return &c.Facebook }),
 	colourSetting("main", func(c *SiteConfig) *string { return &c.Main }),

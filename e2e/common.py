@@ -18,12 +18,16 @@ def sign_in(page, email, password):
     page.wait_for_url(f"{BASE}/")
 
 
-def place_order(page, path):
+def place_order(page, path, quantity=1, state="27", po=None):
     page.goto(BASE + path)
+    page.fill("[name=quantity]", str(quantity))
     page.click("text=Add to cart")
     page.click("text=Continue to checkout")
     page.fill("[name=shipping_phone]", "+91 98765 43210")
     page.fill("[name=shipping_address]", "42 Browser Test Road, Mumbai")
+    page.select_option("[name=shipping_state]", state)
+    if po:
+        page.fill("[name=po_number]", po)
     page.click("main form button[type=submit]")
     page.wait_for_url(re.compile(r"/orders/PPR-"))
     return page.url.rsplit("/", 1)[1]

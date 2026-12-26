@@ -26,8 +26,12 @@ def main():
         errors = []
         shop, admin = new_page(browser, errors), new_page(browser, errors)
         shop.goto(BASE)
-        expect(shop, "Our creations", "Unicorn 3D Pouch")
+        expect(shop, "Our creations")
         shot(shop, "home")
+        shop.fill("#site-search", "unicorn 3d")
+        shop.press("#site-search", "Enter")
+        shop.wait_for_url("**/?q=*")
+        expect(shop, "Results for", "Unicorn 3D Pouch", missing=["Starry Diary"])
         email = register(shop)
         sign_in(admin, *ADMIN)
 
