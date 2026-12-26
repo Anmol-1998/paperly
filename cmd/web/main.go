@@ -16,6 +16,8 @@ import (
 )
 
 func main() {
+	// Orders, invoices and emails all use Indian time.
+	time.Local = time.FixedZone("IST", 5*3600+1800)
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg, err := config.Load()
 	if err != nil {

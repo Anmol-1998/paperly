@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -140,7 +141,11 @@ func TestInvoicesAreNumberedOnceWithoutGaps(t *testing.T) {
 	ctx := context.Background()
 	flows := []*orderFlow{newOrderFlow(t, 3, "1"), newOrderFlow(t, 3, "1"), newOrderFlow(t, 3, "1")}
 	pool := flows[0].pool
-	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM invoice_counters`) })
+	// The database may already hold invoices, so count on from the last one.
+	var last int
+	if err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT last_number FROM invoice_counters WHERE financial_year=$1),0)`, financialYear(time.Now())).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
 	for _, f := range flows {
 		t.Cleanup(func() {
 			_, _ = f.pool.Exec(context.Background(), `DELETE FROM invoices WHERE order_id=(SELECT id FROM orders WHERE order_number=$1)`, f.number)
@@ -195,8 +200,10 @@ func TestInvoicesAreNumberedOnceWithoutGaps(t *testing.T) {
 		}
 		numbers[number[len(number)-5:]] = true
 	}
-	if !numbers["00001"] || !numbers["00002"] || !numbers["00003"] {
-		t.Fatalf("numbers = %v", numbers)
+	for next := last + 1; next <= last+3; next++ {
+		if !numbers[fmt.Sprintf("%05d", next)] {
+			t.Fatalf("numbers after %d = %v", last, numbers)
+		}
 	}
 	other := serveAsUser(flows[0].server.invoicePage, flows[1].fixture.userID, http.MethodGet, "/", nil, flows[0].number)
 	if other.Code != http.StatusNotFound {

@@ -4,3 +4,6 @@
 bin
 coverage.out
 tmp
+deploy
+e2e
+vendor

@@ -32,3 +32,4 @@ h1,h2,h3{text-wrap:balance}.hero h1,.detail-copy h1,.page-heading h1{letter-spac
 .button.full{width:100%;margin:14px 0}#pay-form{display:none}
 .wholesale{padding-left:18px;font-weight:700}.product-copy strong small,.cart-item strong small{display:block;font-weight:400;color:var(--muted)}.invoice td:first-child{white-space:normal;min-width:180px}.invoice .page-heading h1{font-size:36px}.signature{text-align:right;margin-top:30px}
 @media print{.site-header,footer,.no-print{display:none}.section{padding:0}.shell{width:100%}.invoice .page-heading{margin:0 0 16px}.admin-edit{grid-template-columns:1fr 1fr!important}.table-wrap{overflow:visible;border:0}table{font-size:11px}th,td{padding:6px;white-space:normal}}
+.purchase{grid-template-columns:1fr}.purchase [name=quantity]{max-width:140px}

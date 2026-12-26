@@ -2,7 +2,7 @@
 
 Paperly is a production-oriented stationery storefront and operations application built as a Go/PostgreSQL modular monolith. It serves accessible, responsive HTML with minimal browser-side complexity and demonstrates transactional commerce, secure account management, authorization, catalogue operations, and realistic inventory behavior.
 
-The included merchandise and prices are demonstration data. **No real payment is collected:** checkout deliberately creates an order with `payment_status = pending` until a payment provider and its credentials are configured.
+The shop is called "Paperless" until you change it under Admin, Shop look. The included products and prices are samples. Online payment is off until Razorpay keys are configured. To put it online, follow [`docs/GO_LIVE.md`](docs/GO_LIVE.md).
 
 ## Delivered product
 
@@ -15,7 +15,9 @@ The included merchandise and prices are demonstration data. **No real payment is
 - Quantity validation against current stock
 - Checkout with delivery details, idempotent submission, and immutable order-item snapshots
 - Customer-owned order history and order details
-- Clear free-delivery threshold and payment-pending disclosure
+- Online payment through Razorpay, or cash on delivery when an administrator approves it
+- Names printed on pouches and diaries, order emails, password reset and feedback
+- Business accounts with wholesale prices, purchase order numbers and GST invoices
 
 ### Administration
 
@@ -26,7 +28,9 @@ The included merchandise and prices are demonstration data. **No real payment is
 - Draft product onboarding with category, brand, first SKU, price, and initial inventory
 - Explicit draft/published/archived lifecycle
 - Inventory editing that cannot reduce stock below existing reservations
-- Audit events for product and inventory changes
+- Shop name, text, colours, lettering, logo and pictures editable without a deployment
+- Photo upload, product options, categories, brands, customers and feedback
+- Cash on delivery approval, cash recording, returns and online refunds
 - Audit events for product, inventory, and order status changes
 
 ### Engineering and security
@@ -43,6 +47,8 @@ The included merchandise and prices are demonstration data. **No real payment is
 - Database-backed integration tests for cart limits, checkout idempotency, concurrent inventory contention, and cancellation release
 - Liveness/readiness endpoints, structured logs, request IDs, timeouts, and graceful shutdown
 - Prometheus-compatible process/request metrics at `/metrics`
+- Signed, repeat-safe payment webhooks and refunds that cannot run twice
+- Uploaded photos are re-encoded, which removes hidden location data
 - Basic per-process rate limiting for registration and login attempts
 - Configurable store identity, support details, shipping threshold, and delivery charge
 - Privacy, terms, shipping/returns, and contact pages ready for client wording review
@@ -98,8 +104,11 @@ The administrator is created or promoted during startup. Existing passwords are 
 | `COOKIE_SECURE` | production | `false` | Must be `true` behind HTTPS |
 | `SEED_DEMO_DATA` | no | true outside production | Must be `false` in production; migration cleanup fails closed if fixture orders exist |
 | `UNPAID_ORDER_HOLD` | no | `24h` | Unpaid online orders are cancelled after this time and their stock is released |
-| `PAYMENT_MODE` | no | `manual` | Current release only supports manual/demo mode; web startup refuses it in production |
-| `STORE_NAME` | no | `Paperly` | Customer-facing store name |
+| `PAYMENT_MODE` | no | `manual` | `manual` or `razorpay`; production needs `razorpay` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | with razorpay | — | Payment keys, from the environment only |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | no | — | Email sending; off until `SMTP_HOST` is set |
+| `TRUST_PROXY` | no | `false` | `true` only behind your own reverse proxy |
+| `STORE_NAME` | no | `Paperless` | Customer-facing store name |
 | `STORE_TAGLINE` | no | — | Customer-facing tagline |
 | `STORE_DESCRIPTION` | no | — | Default page/meta description |
 | `SUPPORT_EMAIL` | no | — | Customer support email |
@@ -121,6 +130,7 @@ Never use the example database password or commit real secrets. In production, i
 ```bash
 make check
 make test-race
+DATABASE_URL=postgres://... e2e/run.sh 3   # browser tests, three times
 docker build .
 ```
 
@@ -165,7 +175,7 @@ The application is repository-complete for staging and client review. The items 
 4. Serve only through HTTPS and retain the application security headers.
 5. Run multiple instances only after confirming the deployment platform routes health checks correctly; sessions are database-backed and support horizontal instances.
 6. Add log aggregation, error alerting, database saturation alerts, latency dashboards, and backup-restore testing.
-7. Select and onboard the payment provider. Configure its credentials and webhook secret, then implement and verify its hosted checkout/API flow, signed webhooks, provider-event idempotency, order/payment state transitions, refunds, and reconciliation before accepting money. The current release intentionally remains payment-pending and does not collect card or UPI data.
+7. Add Razorpay test keys, complete the checks in `docs/GO_LIVE.md`, then switch to live keys.
 8. Replace demonstration images, support address, contact details, privacy terms, returns policy, shipping zones, tax/GST treatment, and seeded merchandise with approved client content.
 9. Connect fulfilment operations: courier/serviceability rules, delivery estimates, packing workflow, cancellation/return/refund handling, customer notifications, and an owner for the admin queue.
 10. Provision the production domain/DNS, HTTPS certificate, managed PostgreSQL, secret manager, least-privileged database role, encrypted backups, tested restore procedure, log aggregation, alerting, and database/HTTP dashboards.
@@ -178,6 +188,6 @@ Migrations `00003` and `00004` add development fixtures. The curated set uses re
 
 Development fixtures must never be represented as a real, purchasable client catalogue.
 
-## Current commercial boundary
+## Current boundary
 
-This repository is ready for staging and client review as a complete commerce MVP. A real public launch still requires client-specific content/policies, payment-provider integration, fulfilment and notification decisions, production infrastructure, operational monitoring, and measured acceptance testing. Those are deployment inputs or external integrations, not features that can be truthfully fabricated inside the repository.
+A public launch still needs your own products, reviewed policy pages, a Razorpay account, an email provider, a server and a domain. Features that are not built are listed at the end of `docs/GO_LIVE.md`.

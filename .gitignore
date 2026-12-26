@@ -9,3 +9,5 @@ tmp/
 # Personal notes, not published
 docs/SESSION_HANDOFF.md
 __pycache__/
+deploy/.env
+deploy/backups/

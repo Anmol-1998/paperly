@@ -1,0 +1,85 @@
+# The live shop on one server: database, app, HTTPS and nightly backups.
+# Follow docs/GO_LIVE.md.
+name: paperless
+x-env: &env
+  APP_ENV: production
+  SEED_DEMO_DATA: "false"
+  DATABASE_URL: postgres://shop:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/shop?sslmode=disable
+services:
+  postgres:
+    image: postgres:16.15-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - database:/var/lib/postgresql/data
+  migrate:
+    build: ..
+    environment: *env
+    entrypoint: ["/app/bin/migrate"]
+    command: ["up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  web:
+    build: ..
+    restart: unless-stopped
+    environment:
+      <<: *env
+      COOKIE_SECURE: "true"
+      TRUST_PROXY: "true"
+      STORE_URL: https://${SHOP_DOMAIN:?set SHOP_DOMAIN}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:?set SUPPORT_EMAIL}
+      PAYMENT_MODE: razorpay
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?set RAZORPAY_KEY_ID}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?set RAZORPAY_KEY_SECRET}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?set RAZORPAY_WEBHOOK_SECRET}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-Shop Owner}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SHOP_DOMAIN: ${SHOP_DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on: [web]
+  backup:
+    image: postgres:16.15-bookworm
+    restart: unless-stopped
+    environment: &database
+      PGHOST: postgres
+      PGUSER: shop
+      PGDATABASE: shop
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_DIR: /backups
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    entrypoint: ["sh", "-c", "while true; do sh /scripts/backup.sh || echo 'BACKUP FAILED' >&2; sleep 86400; done"]
+    volumes:
+      - ./backup.sh:/scripts/backup.sh:ro
+      - ./restore-check.sh:/scripts/restore-check.sh:ro
+      - ./backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+volumes:
+  database:
+  certificates:

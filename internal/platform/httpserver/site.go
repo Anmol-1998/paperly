@@ -23,7 +23,7 @@ func (s *Server) privacy(w http.ResponseWriter, _ *http.Request) {
 			Intro:   "This policy explains the information used to operate your account and fulfil your orders.",
 			Sections: []infoSection{
 				{Heading: "Information we use", Paragraphs: []string{"We use your name, email address, password hash, delivery details, cart contents, order history, and security/session information to provide the store and protect accounts."}},
-				{Heading: "Payments", Paragraphs: []string{"This release does not collect card, UPI, or banking credentials. Payment processing and the final payment notice must be updated after the client selects and configures a payment provider."}},
+				{Heading: "Payments", Paragraphs: []string{"Online payments are handled by Razorpay. Your card, UPI, and bank details go straight to Razorpay and are never stored by this shop. We keep the payment reference so we can match and refund payments."}},
 				{Heading: "Retention and requests", Paragraphs: []string{"We retain information for fulfilment, support, accounting, security, and legal obligations. Contact the store to request access, correction, or deletion where applicable."}},
 				{Heading: "Contact", Paragraphs: []string{"For privacy questions, contact " + s.cfg().SupportEmail + "."}},
 			},

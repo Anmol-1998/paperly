@@ -1,6 +1,6 @@
 # Production handoff runbook
 
-This runbook separates repository work from inputs that only the client or hosting provider can supply. The application deliberately stays in payment-pending mode until a real payment flow is selected and verified.
+This runbook separates repository work from inputs that only the client or hosting provider can supply. The step-by-step setup is in [GO_LIVE.md](GO_LIVE.md).
 
 ## Client acceptance inputs
 
@@ -16,7 +16,7 @@ Collect and approve these before replacing the defaults in `.env` and the develo
 ## Deployment sequence
 
 1. Provision a managed PostgreSQL 16 database and a separate least-privileged application role. Keep migrations as a release step, not an application-startup side effect.
-2. Inject `DATABASE_URL`, `APP_ENV=production`, `SEED_DEMO_DATA=false`, `COOKIE_SECURE=true`, a supported non-manual `PAYMENT_MODE` after its integration is shipped, admin bootstrap credentials for first boot only, and the approved store/shipping configuration through the platform secret/configuration manager. The current binary intentionally refuses to start in production while `PAYMENT_MODE=manual` is active.
+2. Inject `DATABASE_URL`, `APP_ENV=production`, `SEED_DEMO_DATA=false`, `COOKIE_SECURE=true`, `PAYMENT_MODE=razorpay` with its three keys, admin bootstrap credentials for first boot only, and the approved store/shipping configuration through the platform secret/configuration manager. The current binary intentionally refuses to start in production while `PAYMENT_MODE=manual` is active.
 3. Build the immutable image from the repository. Run `/app/bin/migrate up` from that image as a release job against the target database.
 4. Start the web process behind HTTPS. Expose `/healthz` for liveness and `/readyz` for traffic readiness. Scrape `/metrics` and collect JSON logs with the request ID.
 5. Remove the bootstrap admin credentials after the first successful administrator login. Confirm that the administrator password is not overwritten on later boots.
@@ -34,10 +34,8 @@ Run `make client-check` first. It builds the application, runs race-enabled data
 6. Cancel a placed order as the customer and confirm its inventory reservation is released exactly once; repeat from admin and confirm an already-cancelled order cannot release it twice.
 7. Confirm all support/legal links, image alt text, mobile layout, browser console, email address, prices, delivery charge, and payment disclosure match the approved client content.
 
-## Explicit release blockers in this repository
+## Before launch
 
-- No payment provider is enabled. Checkout creates `payment_status = pending`; it must not be presented as a money-collecting flow.
-- The legal and fulfilment pages contain safe review wording, not client-approved legal advice or final commercial policy.
-- Development migrations include demonstration fixtures; load the approved catalogue and remove or isolate those fixtures before public launch.
-- Email/SMS notifications, courier integration, tax invoice generation, and refund/reconciliation automation are not connected because their providers and business rules have not been supplied.
-- Load, restore, browser, and production-network tests must run in staging/production-like infrastructure; sandbox validation cannot substitute for them.
+- The legal and fulfilment pages contain safe review wording, not approved legal advice or final policy.
+- Load your own catalogue. Production setup removes the sample products.
+- Real Razorpay, email, HTTPS and restore checks can only be done on your own accounts and server.
