@@ -32,6 +32,10 @@ type Config struct {
 	SeedDemoData      bool
 	PaymentMode       string
 	UnpaidHold        time.Duration
+	RazorpayKeyID     string
+	RazorpaySecret    string
+	RazorpayWebhook   string
+	RazorpayAPIURL    string
 }
 
 func Load() (Config, error) {
@@ -62,8 +66,18 @@ func load(validateRuntime bool) (Config, error) {
 		return Config{}, fmt.Errorf("parse SEED_DEMO_DATA: %w", err)
 	}
 	paymentMode := strings.ToLower(envOrDefault("PAYMENT_MODE", "manual"))
-	if validateRuntime && paymentMode != "manual" {
-		return Config{}, errors.New("PAYMENT_MODE is unsupported; the current release only supports manual")
+	if validateRuntime && paymentMode != "manual" && paymentMode != "razorpay" {
+		return Config{}, errors.New("PAYMENT_MODE must be manual or razorpay")
+	}
+	if validateRuntime && paymentMode == "razorpay" {
+		for _, key := range []string{"RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"} {
+			if os.Getenv(key) == "" {
+				return Config{}, fmt.Errorf("%s is required when PAYMENT_MODE=razorpay", key)
+			}
+		}
+		if environment != "development" && os.Getenv("RAZORPAY_API_URL") != "" {
+			return Config{}, errors.New("RAZORPAY_API_URL is only for development tests")
+		}
 	}
 	freeShippingMinor, err := intEnvOrDefault("FREE_SHIPPING_THRESHOLD_MINOR", 99900)
 	if err != nil || freeShippingMinor < 0 {
@@ -102,6 +116,10 @@ func load(validateRuntime bool) (Config, error) {
 		SeedDemoData:      seedDemoData,
 		PaymentMode:       paymentMode,
 		UnpaidHold:        unpaidHold,
+		RazorpayKeyID:     os.Getenv("RAZORPAY_KEY_ID"),
+		RazorpaySecret:    os.Getenv("RAZORPAY_KEY_SECRET"),
+		RazorpayWebhook:   os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
+		RazorpayAPIURL:    os.Getenv("RAZORPAY_API_URL"),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")

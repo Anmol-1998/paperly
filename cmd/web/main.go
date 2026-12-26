@@ -54,6 +54,9 @@ func main() {
 		PaymentMode:       cfg.PaymentMode,
 		UnpaidHold:        cfg.UnpaidHold,
 	})
+	if cfg.PaymentMode == "razorpay" {
+		app.UsePayments(httpserver.Razorpay{KeyID: cfg.RazorpayKeyID, KeySecret: cfg.RazorpaySecret, WebhookSecret: cfg.RazorpayWebhook, BaseURL: cfg.RazorpayAPIURL})
+	}
 	if err := app.ReloadSettings(ctx); err != nil {
 		logger.Error("load shop settings", "error", err)
 		os.Exit(1)

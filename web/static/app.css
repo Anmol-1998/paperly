@@ -29,3 +29,4 @@ h1,h2,h3{text-wrap:balance}.hero h1,.detail-copy h1,.page-heading h1{letter-spac
 @media(max-width:900px){.search{display:flex;order:3;flex:1 0 100%;max-width:none;margin:0}.nav{flex-wrap:wrap;height:auto;padding:10px 0}.nav nav{margin-left:auto}.hero-grid{gap:8px}.hero-grid>div:first-child{padding-top:32px}}
 @media(max-width:600px){.hero-grid{display:grid}.hero h1{font-size:36px}.hero-art{height:auto;margin:0}.nav{padding:8px 0}.nav nav{gap:14px}.stat-grid{grid-template-columns:1fr 1fr;gap:12px}.filter{max-width:none}.section{padding-top:32px}.chips{padding:16px 0}.footer-grid{gap:20px;grid-template-columns:1fr}.panel,.summary{padding:20px}.detail-copy{padding:0}.product-detail{gap:24px}}
 .chip{flex:none;min-height:40px;display:inline-flex;align-items:center}.site-header{background:#fff;border-color:var(--line)}input,select,textarea{font-weight:400}.product-copy>div{gap:6px}
+.button.full{width:100%;margin:14px 0}#pay-form{display:none}

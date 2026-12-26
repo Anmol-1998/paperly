@@ -6,10 +6,15 @@ set -eu
 : "${DATABASE_URL:?Set DATABASE_URL to a local test database}"
 case "$DATABASE_URL" in *@127.0.0.1*|*@localhost*) ;; *) echo "Refusing to test against a database that is not local" >&2; exit 1 ;; esac
 cd "$(dirname "$0")/.."
-work=$(mktemp -d); pid=
-trap 'test -z "$pid" || kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+work=$(mktemp -d); pid=; fakes=
+trap 'kill $pid $fakes 2>/dev/null || true; rm -rf "$work"' EXIT
 export HTTP_ADDR=127.0.0.1:18080 E2E_BASE=http://127.0.0.1:18080
 export ADMIN_EMAIL="e2e-admin-$$@example.com" ADMIN_PASSWORD="$(od -An -tx1 -N12 /dev/urandom | tr -d ' \n')"
+random() { od -An -tx1 -N12 /dev/urandom | tr -d ' \n'; }
+export PAYMENT_MODE=razorpay RAZORPAY_API_URL=http://127.0.0.1:18081
+export RAZORPAY_KEY_ID="rzp_test_$(random)" RAZORPAY_KEY_SECRET="$(random)" RAZORPAY_WEBHOOK_SECRET="$(random)"
+export SMTP_HOST=127.0.0.1 SMTP_PORT=18082 SMTP_FROM=shop@example.com
+python3 e2e/fakes.py & fakes=$!
 go run ./cmd/migrate up >/dev/null
 go build -o "$work/web" ./cmd/web
 i=1

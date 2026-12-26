@@ -19,8 +19,15 @@ func (o orderState) unpaid() bool { return o.Payment == "pending" || o.Payment =
 
 // Closed reports whether an administrator has no action left on the order.
 func (o orderState) Closed() bool {
-	return !o.CanApproveCOD() && !o.CanProcess() && !o.CanShip() && !o.CanDeliver() && !o.CanCancel() && !o.CanRecordCash() && !o.CanRefundCash()
+	return !o.CanApproveCOD() && !o.CanProcess() && !o.CanShip() && !o.CanDeliver() && !o.CanCancel() && !o.CanRecordCash() && !o.CanRefundCash() && !o.CanRefundOnline() && !o.CanReturnUnpaid()
 }
+
+// CanPay reports whether the customer can still pay online. An approved cash on
+// delivery order can also be paid online until it is sent.
+func (o orderState) CanPay() bool {
+	return o.unpaid() && (o.Status == "placed" || o.Status == "processing")
+}
+func (o orderState) CanRefundOnline() bool { return o.PaymentMethod == "online" && o.Payment == "paid" }
 
 func (o orderState) CanRequestCOD() bool {
 	return o.Status == "placed" && o.unpaid() && o.CODRequest == "none"
@@ -34,15 +41,20 @@ func (o orderState) CanDeclineCOD() bool {
 func (o orderState) CanProcess() bool {
 	return o.Status == "placed" && (o.Payment == "paid" || (o.PaymentMethod == "cod" && o.unpaid()))
 }
-func (o orderState) CanShip() bool    { return o.Status == "processing" }
+func (o orderState) CanShip() bool    { return o.Status == "processing" && o.Payment != "refunded" }
 func (o orderState) CanDeliver() bool { return o.Status == "shipped" }
 func (o orderState) CanCancel() bool {
-	return (o.Status == "placed" || o.Status == "processing") && o.unpaid()
+	return (o.Status == "placed" || o.Status == "processing") && (o.unpaid() || o.Payment == "refunded")
 }
 func (o orderState) CanRecordCash() bool {
 	return o.PaymentMethod == "cod" && o.unpaid() && (o.Status == "shipped" || o.Status == "delivered")
 }
-func (o orderState) CanReturnUnpaid() bool { return o.Status == "shipped" && o.unpaid() }
+
+// CanReturnUnpaid also covers a sent order that was refunded in the payment
+// provider's own dashboard.
+func (o orderState) CanReturnUnpaid() bool {
+	return (o.Status == "shipped" && o.unpaid()) || ((o.Status == "shipped" || o.Status == "delivered") && o.Payment == "refunded")
+}
 func (o orderState) CanRefundCash() bool {
 	return o.PaymentMethod == "cod" && o.Payment == "paid" && (o.Status == "shipped" || o.Status == "delivered")
 }
@@ -245,7 +257,8 @@ type OrderEvent struct {
 var auditText = map[string]string{
 	"order.cod_requested": "Cash on delivery requested", "order.cod_approved": "Cash on delivery approved",
 	"order.cod_declined": "Cash on delivery declined", "order.cash_recorded": "Cash received",
-	"order.returned_unpaid": "Parcel returned unpaid, stock added back", "order.cash_refunded": "Cash refunded, stock added back",
+	"order.returned_unpaid": "Parcel came back, stock added back", "order.cash_refunded": "Cash refunded, stock added back",
+	"order.paid_online": "Paid online", "order.payment_failed": "Online payment failed", "order.refunded_online": "Payment refunded",
 	"order.expired_unpaid": "Cancelled: payment time ran out", "order.cancelled_by_customer": "Cancelled by the customer",
 }
 

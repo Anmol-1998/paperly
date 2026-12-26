@@ -38,6 +38,7 @@ type OrderView struct {
 	PaymentMethod, CODRequest, Tracking          string
 	Items                                        []CartItem
 	State                                        orderState
+	Paying                                       bool
 }
 
 var phonePattern = regexp.MustCompile(`^[+0-9][0-9 ()-]{7,19}$`)
@@ -333,6 +334,7 @@ func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.State = orderState{Status: o.Status, Payment: o.PaymentStatus, PaymentMethod: o.PaymentMethod, CODRequest: o.CODRequest}
+	o.Paying = r.URL.Query().Get("paying") != "" && o.State.unpaid()
 	s.render(w, "order.html", pageData{Title: fmt.Sprintf("Order %s — %s", o.Number, s.cfg().Name), User: currentUser(r), Data: o})
 }
 

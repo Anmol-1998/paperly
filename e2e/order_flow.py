@@ -56,7 +56,7 @@ def main():
         # A parcel refused at the door.
         number = place_order(shop, path)
         admin.goto(f"{BASE}/admin/orders/{number}")
-        for label in ("Approve cash on delivery", "Start packing", "Mark as sent", "Parcel refused or returned unpaid"):
+        for label in ("Approve cash on delivery", "Start packing", "Mark as sent", "Parcel came back"):
             press(admin, label)
         expect(admin, "returned", "stock added back")
         assert stock(admin, product) == (6, 6)

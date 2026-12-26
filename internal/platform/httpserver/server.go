@@ -32,6 +32,7 @@ type Server struct {
 	templates     *template.Template
 	secureCookies bool
 	site          SiteConfig
+	payments      Razorpay
 	live          atomic.Pointer[SiteConfig]
 	requestCount  atomic.Uint64
 	startedAt     time.Time
@@ -141,6 +142,13 @@ func NewWithSiteConfig(logger *slog.Logger, db *pgxpool.Pool, secureCookies bool
 	}
 	site.Headline, site.Font = defaults.Headline, defaults.Font
 	site.Main, site.Soft, site.Pop = defaults.Main, defaults.Soft, defaults.Pop
+	return &Server{logger: logger, ready: db, db: db, secureCookies: secureCookies,
+		site:      site,
+		startedAt: time.Now(),
+		templates: loadTemplates("web/templates/*.html")}
+}
+
+func loadTemplates(pattern string) *template.Template {
 	funcs := template.FuncMap{
 		"money":       formatMoney,
 		"rupees":      rupees,
@@ -148,11 +156,11 @@ func NewWithSiteConfig(logger *slog.Logger, db *pgxpool.Pool, secureCookies bool
 		"firstLetter": firstLetter,
 		"split":       strings.Split,
 	}
-	return &Server{logger: logger, ready: db, db: db, secureCookies: secureCookies,
-		site:      site,
-		startedAt: time.Now(),
-		templates: template.Must(template.New("").Funcs(funcs).ParseGlob("web/templates/*.html"))}
+	return template.Must(template.New("").Funcs(funcs).ParseGlob(pattern))
 }
+
+// UsePayments switches on online payments.
+func (s *Server) UsePayments(p Razorpay) { s.payments = p }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -183,6 +191,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /orders", s.requireUser(s.ordersPage))
 	mux.HandleFunc("GET /orders/{number}", s.requireUser(s.orderDetail))
 	mux.HandleFunc("POST /orders/{number}/cancel", s.requireUser(s.verifyCSRF(s.cancelOrder)))
+	mux.HandleFunc("GET /orders/{number}/pay", s.requireUser(s.payPage))
+	mux.HandleFunc("POST /orders/{number}/paid", s.requireUser(s.verifyCSRF(s.payReturn)))
+	mux.HandleFunc("POST /webhooks/razorpay", s.paymentWebhook)
+	mux.HandleFunc("POST /admin/orders/{number}/refund-online", s.requireAdmin(s.verifyCSRF(s.adminRefundOnline)))
 	mux.HandleFunc("POST /orders/{number}/request-cod", s.requireUser(s.verifyCSRF(s.requestCOD)))
 	mux.HandleFunc("GET /admin", s.requireAdmin(s.adminDashboard))
 	mux.HandleFunc("GET /admin/products", s.requireAdmin(s.adminProducts))
