@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,7 +32,9 @@ type OrderSummary struct {
 type OrderView struct {
 	OrderSummary
 	ShippingName, ShippingPhone, ShippingAddress string
+	PaymentMethod, CODRequest, Tracking          string
 	Items                                        []CartItem
+	State                                        orderState
 }
 
 var phonePattern = regexp.MustCompile(`^[+0-9][0-9 ()-]{7,19}$`)
@@ -276,7 +277,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 	var o OrderView
-	err := s.db.QueryRow(r.Context(), `SELECT order_number,status,payment_status,total_minor,created_at,shipping_name,shipping_phone,shipping_address FROM orders WHERE order_number=$1 AND user_id=$2`, r.PathValue("number"), currentUser(r).ID).Scan(&o.Number, &o.Status, &o.PaymentStatus, &o.Total, &o.CreatedAt, &o.ShippingName, &o.ShippingPhone, &o.ShippingAddress)
+	err := s.db.QueryRow(r.Context(), `SELECT order_number,status,payment_status,total_minor,created_at,shipping_name,shipping_phone,shipping_address,payment_method,cod_request,courier_tracking FROM orders WHERE order_number=$1 AND user_id=$2`, r.PathValue("number"), currentUser(r).ID).Scan(&o.Number, &o.Status, &o.PaymentStatus, &o.Total, &o.CreatedAt, &o.ShippingName, &o.ShippingPhone, &o.ShippingAddress, &o.PaymentMethod, &o.CODRequest, &o.Tracking)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -303,6 +304,7 @@ func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load order items", http.StatusInternalServerError)
 		return
 	}
+	o.State = orderState{Status: o.Status, Payment: o.PaymentStatus, PaymentMethod: o.PaymentMethod, CODRequest: o.CODRequest}
 	s.render(w, "order.html", pageData{Title: fmt.Sprintf("Order %s — %s", o.Number, s.site.Name), User: currentUser(r), Data: o})
 }
 
@@ -350,39 +352,4 @@ func (s *Server) cancelOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/orders/"+r.PathValue("number")+"?cancelled=1", http.StatusSeeOther)
-}
-
-func releaseOrderReservations(ctx context.Context, tx pgx.Tx, orderID int64) error {
-	rows, err := tx.Query(ctx, `SELECT sku_id,quantity FROM order_items WHERE order_id=$1 ORDER BY sku_id FOR UPDATE`, orderID)
-	if err != nil {
-		return err
-	}
-	type reservation struct {
-		skuID    int64
-		quantity int
-	}
-	var reservations []reservation
-	for rows.Next() {
-		var item reservation
-		if err := rows.Scan(&item.skuID, &item.quantity); err != nil {
-			rows.Close()
-			return err
-		}
-		reservations = append(reservations, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	for _, item := range reservations {
-		tag, err := tx.Exec(ctx, `UPDATE inventory_stock SET reserved=reserved-$2,version=version+1,updated_at=now() WHERE sku_id=$1 AND reserved >= $2`, item.skuID, item.quantity)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return errors.New("inventory reservation is inconsistent")
-		}
-	}
-	return nil
 }

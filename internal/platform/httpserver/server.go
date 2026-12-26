@@ -50,6 +50,15 @@ type SiteConfig struct {
 	ShippingFlatMinor int64
 	PaymentMode       string
 	LegalLastUpdated  string
+	UnpaidHold        time.Duration
+}
+
+// HoldText describes the unpaid-order hold time for customers.
+func (c SiteConfig) HoldText() string {
+	if hours := int(c.UnpaidHold.Hours()); hours > 1 && c.UnpaidHold%time.Hour == 0 {
+		return fmt.Sprintf("%d hours", hours)
+	}
+	return fmt.Sprintf("%d minutes", int(c.UnpaidHold.Minutes()))
 }
 
 func DefaultSiteConfig() SiteConfig {
@@ -66,6 +75,7 @@ func DefaultSiteConfig() SiteConfig {
 		ShippingFlatMinor: 7900,
 		PaymentMode:       "manual",
 		LegalLastUpdated:  "30 August 2026",
+		UnpaidHold:        24 * time.Hour,
 	}
 }
 
@@ -110,6 +120,9 @@ func NewWithSiteConfig(logger *slog.Logger, db *pgxpool.Pool, secureCookies bool
 	if site.PaymentMode == "" {
 		site.PaymentMode = defaults.PaymentMode
 	}
+	if site.UnpaidHold <= 0 {
+		site.UnpaidHold = defaults.UnpaidHold
+	}
 	if site.LegalLastUpdated == "" {
 		site.LegalLastUpdated = defaults.LegalLastUpdated
 	}
@@ -150,11 +163,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /orders", s.requireUser(s.ordersPage))
 	mux.HandleFunc("GET /orders/{number}", s.requireUser(s.orderDetail))
 	mux.HandleFunc("POST /orders/{number}/cancel", s.requireUser(s.verifyCSRF(s.cancelOrder)))
+	mux.HandleFunc("POST /orders/{number}/request-cod", s.requireUser(s.verifyCSRF(s.requestCOD)))
 	mux.HandleFunc("GET /admin", s.requireAdmin(s.adminDashboard))
 	mux.HandleFunc("GET /admin/products", s.requireAdmin(s.adminProducts))
 	mux.HandleFunc("GET /admin/orders", s.requireAdmin(s.adminOrders))
 	mux.HandleFunc("GET /admin/orders/{number}", s.requireAdmin(s.adminOrderDetail))
 	mux.HandleFunc("POST /admin/orders/{number}", s.requireAdmin(s.verifyCSRF(s.adminOrderUpdate)))
+	mux.HandleFunc("POST /admin/orders/{number}/{action}", s.requireAdmin(s.verifyCSRF(s.adminOrderAction)))
 	mux.HandleFunc("GET /admin/products/new", s.requireAdmin(s.adminProductNew))
 	mux.HandleFunc("POST /admin/products", s.requireAdmin(s.verifyCSRF(s.adminProductCreate)))
 	mux.HandleFunc("GET /admin/products/{id}", s.requireAdmin(s.adminProductEdit))

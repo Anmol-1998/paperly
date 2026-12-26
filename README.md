@@ -97,6 +97,7 @@ The administrator is created or promoted during startup. Existing passwords are 
 | `SHUTDOWN_TIMEOUT` | no | `10s` | Graceful shutdown deadline |
 | `COOKIE_SECURE` | production | `false` | Must be `true` behind HTTPS |
 | `SEED_DEMO_DATA` | no | true outside production | Must be `false` in production; migration cleanup fails closed if fixture orders exist |
+| `UNPAID_ORDER_HOLD` | no | `24h` | Unpaid online orders are cancelled after this time and their stock is released |
 | `PAYMENT_MODE` | no | `manual` | Current release only supports manual/demo mode; web startup refuses it in production |
 | `STORE_NAME` | no | `Paperly` | Customer-facing store name |
 | `STORE_TAGLINE` | no | — | Customer-facing tagline |

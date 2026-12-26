@@ -39,22 +39,26 @@ func main() {
 		}
 	}
 
+	app := httpserver.NewWithSiteConfig(logger, pool, cfg.SecureCookies, httpserver.SiteConfig{
+		Name:              cfg.StoreName,
+		Tagline:           cfg.StoreTagline,
+		Description:       cfg.StoreDescription,
+		SupportEmail:      cfg.SupportEmail,
+		SupportHours:      cfg.SupportHours,
+		BusinessName:      cfg.BusinessName,
+		BusinessAddress:   cfg.BusinessAddress,
+		StoreURL:          cfg.StoreURL,
+		LegalLastUpdated:  cfg.LegalLastUpdated,
+		FreeShippingMinor: cfg.FreeShippingMinor,
+		ShippingFlatMinor: cfg.ShippingFlatMinor,
+		PaymentMode:       cfg.PaymentMode,
+		UnpaidHold:        cfg.UnpaidHold,
+	})
+	go app.RunBackgroundJobs(ctx)
+
 	server := &http.Server{
-		Addr: cfg.HTTPAddress,
-		Handler: httpserver.NewWithSiteConfig(logger, pool, cfg.SecureCookies, httpserver.SiteConfig{
-			Name:              cfg.StoreName,
-			Tagline:           cfg.StoreTagline,
-			Description:       cfg.StoreDescription,
-			SupportEmail:      cfg.SupportEmail,
-			SupportHours:      cfg.SupportHours,
-			BusinessName:      cfg.BusinessName,
-			BusinessAddress:   cfg.BusinessAddress,
-			StoreURL:          cfg.StoreURL,
-			LegalLastUpdated:  cfg.LegalLastUpdated,
-			FreeShippingMinor: cfg.FreeShippingMinor,
-			ShippingFlatMinor: cfg.ShippingFlatMinor,
-			PaymentMode:       cfg.PaymentMode,
-		}).Handler(),
+		Addr:              cfg.HTTPAddress,
+		Handler:           app.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

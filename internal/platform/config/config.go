@@ -31,6 +31,7 @@ type Config struct {
 	ShippingFlatMinor int64
 	SeedDemoData      bool
 	PaymentMode       string
+	UnpaidHold        time.Duration
 }
 
 func Load() (Config, error) {
@@ -73,6 +74,11 @@ func load(validateRuntime bool) (Config, error) {
 		return Config{}, errors.New("SHIPPING_FLAT_RATE_MINOR must be a non-negative integer")
 	}
 
+	unpaidHold, err := time.ParseDuration(envOrDefault("UNPAID_ORDER_HOLD", "24h"))
+	if err != nil || unpaidHold <= 0 {
+		return Config{}, errors.New("UNPAID_ORDER_HOLD must be a positive duration such as 24h")
+	}
+
 	cfg := Config{
 		Environment:       environment,
 		HTTPAddress:       envOrDefault("HTTP_ADDR", ":8080"),
@@ -95,6 +101,7 @@ func load(validateRuntime bool) (Config, error) {
 		ShippingFlatMinor: shippingFlatMinor,
 		SeedDemoData:      seedDemoData,
 		PaymentMode:       paymentMode,
+		UnpaidHold:        unpaidHold,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")

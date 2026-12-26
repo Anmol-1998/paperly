@@ -20,7 +20,10 @@ type AdminOrder struct {
 type AdminOrderView struct {
 	AdminOrder
 	ShippingName, ShippingPhone, ShippingAddress string
+	PaymentMethod, CODRequest, Tracking          string
 	Items                                        []CartItem
+	State                                        orderState
+	History                                      []OrderEvent
 }
 type AdminProduct struct {
 	ID                                   int64
@@ -52,7 +55,7 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status)
+	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1 OR ($1='cod' AND o.status='placed' AND o.cod_request='requested')) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status)
 	if err != nil {
 		http.Error(w, "Unable to load orders", 500)
 		return
@@ -76,7 +79,7 @@ func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 	var order AdminOrderView
-	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.ItemCount)
+	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,o.payment_method,o.cod_request,o.courier_tracking,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.PaymentMethod, &order.CODRequest, &order.Tracking, &order.ItemCount)
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -103,6 +106,11 @@ func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load order items", http.StatusInternalServerError)
 		return
 	}
+	order.State = orderState{Status: order.Status, Payment: order.PaymentStatus, PaymentMethod: order.PaymentMethod, CODRequest: order.CODRequest}
+	if order.History, err = s.orderHistory(r.Context(), order.Number); err != nil {
+		http.Error(w, "Unable to load order history", http.StatusInternalServerError)
+		return
+	}
 	s.render(w, "admin_order.html", pageData{Title: "Order " + order.Number + " — " + s.site.Name + " Admin", User: currentUser(r), Data: order})
 }
 
@@ -118,9 +126,8 @@ func (s *Server) adminOrderUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	var orderID int64
-	var current, payment string
-	err = tx.QueryRow(r.Context(), `SELECT id,status,payment_status FROM orders WHERE order_number=$1 FOR UPDATE`, r.PathValue("number")).Scan(&orderID, &current, &payment)
+	order, err := lockOrder(r.Context(), tx, r.PathValue("number"), 0)
+	orderID, current, payment := order.ID, order.Status, order.Payment
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -133,8 +140,12 @@ func (s *Server) adminOrderUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "That order transition is not allowed", http.StatusConflict)
 		return
 	}
-	if requested == "processing" && payment != "paid" {
-		http.Error(w, "Only paid orders can move to processing", http.StatusConflict)
+	if current == requested {
+		http.Redirect(w, r, "/admin/orders/"+r.PathValue("number"), http.StatusSeeOther)
+		return
+	}
+	if requested == "processing" && !order.CanProcess() {
+		http.Error(w, "Only paid orders, or orders approved for cash on delivery, can move to processing", http.StatusConflict)
 		return
 	}
 	if requested == "cancelled" && payment == "paid" {
@@ -147,11 +158,22 @@ func (s *Server) adminOrderUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err = tx.Exec(r.Context(), `UPDATE orders SET status=$2,updated_at=now() WHERE id=$1`, orderID, requested); err != nil {
+	if requested == "shipped" {
+		if err := shipOrderStock(r.Context(), tx, orderID); err != nil {
+			http.Error(w, "Inventory reservation is inconsistent", http.StatusConflict)
+			return
+		}
+	}
+	tracking := strings.TrimSpace(r.FormValue("courier_tracking"))
+	if len(tracking) > 120 {
+		http.Error(w, "Courier and tracking details must be 120 characters or fewer", http.StatusBadRequest)
+		return
+	}
+	if _, err = tx.Exec(r.Context(), `UPDATE orders SET status=$2,courier_tracking=CASE WHEN $2='shipped' THEN $3 ELSE courier_tracking END,updated_at=now() WHERE id=$1`, orderID, requested, tracking); err != nil {
 		http.Error(w, "Unable to update order", 500)
 		return
 	}
-	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'order.status_updated','order',$2,jsonb_build_object('from_status',$3,'to_status',$4))`, currentUser(r).ID, orderID, current, requested); err != nil {
+	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'order.status_updated','order',$2,jsonb_build_object('from_status',$3::text,'to_status',$4::text))`, currentUser(r).ID, orderID, current, requested); err != nil {
 		http.Error(w, "Unable to record order update", 500)
 		return
 	}
@@ -368,7 +390,7 @@ func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to update product", 500)
 		return
 	}
-	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'product.updated','product',$2,jsonb_build_object('status',$3))`, currentUser(r).ID, id, status); err != nil {
+	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'product.updated','product',$2,jsonb_build_object('status',$3::text))`, currentUser(r).ID, id, status); err != nil {
 		http.Error(w, "Unable to record product update", http.StatusInternalServerError)
 		return
 	}
@@ -412,7 +434,7 @@ func (s *Server) adminInventoryUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'inventory.updated','sku',$2,jsonb_build_object('on_hand',$3,'price_minor',$4))`, currentUser(r).ID, skuID, onHand, price); err != nil {
+	if _, err = tx.Exec(r.Context(), `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'inventory.updated','sku',$2,jsonb_build_object('on_hand',$3::int,'price_minor',$4::bigint))`, currentUser(r).ID, skuID, onHand, price); err != nil {
 		http.Error(w, "Unable to record inventory update", 500)
 		return
 	}
