@@ -65,6 +65,10 @@ Distributed infrastructure is intentionally absent. Redis, Kafka, Elasticsearch,
 Important decisions live in [`docs/decisions/`](docs/decisions/).
 The client and production handoff sequence is in [`docs/PRODUCTION_RUNBOOK.md`](docs/PRODUCTION_RUNBOOK.md).
 
+## Clickable preview
+
+[docs/preview](docs/preview/README.md) holds a one-file mock-up of the customer and admin pages. It opens in any browser without running the application.
+
 ## Requirements
 
 - Go 1.27.1 or newer
