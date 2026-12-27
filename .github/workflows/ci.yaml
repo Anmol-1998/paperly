@@ -41,6 +41,11 @@ jobs:
         run: go vet ./...
       - name: Apply migrations
         run: go run ./cmd/migrate up
+      # Before the tests: the seed data cannot be removed while test products use it.
+      - name: Verify migration rollback and re-apply
+        run: |
+          go run ./cmd/migrate down-to 0
+          go run ./cmd/migrate up
       - name: Test
         run: go test -race ./...
       - name: Browser tests
@@ -51,9 +56,5 @@ jobs:
       - name: Backup and restore
         env: {PGHOST: localhost, PGUSER: stationery, PGDATABASE: stationery_test, PGPASSWORD: test-only-password, BACKUP_DIR: /tmp/backups}
         run: deploy/backup.sh && deploy/restore-check.sh
-      - name: Verify migration rollback and re-apply
-        run: |
-          go run ./cmd/migrate down-to 0
-          go run ./cmd/migrate up
       - name: Build container
         run: docker build .
