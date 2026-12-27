@@ -65,6 +65,10 @@ Distributed infrastructure is intentionally absent. Redis, Kafka, Elasticsearch,
 Important decisions live in [`docs/decisions/`](docs/decisions/).
 The client and production handoff sequence is in [`docs/PRODUCTION_RUNBOOK.md`](docs/PRODUCTION_RUNBOOK.md).
 
+## Demo
+
+[Watch the video](demo/paperless-demo.mp4) (2 minutes) or [read it step by step](demo/README.md): one order from the shop to the doorstep, as the customer and as the owner.
+
 ## Clickable preview
 
 [docs/preview](docs/preview/README.md) holds a one-file mock-up of the customer and admin pages. It opens in any browser without running the application.
