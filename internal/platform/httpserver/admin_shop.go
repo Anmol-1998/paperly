@@ -118,7 +118,15 @@ func (s *Server) adminListSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var err error
-	if id := r.FormValue("id"); id != "" {
+	if id := r.FormValue("id"); id != "" && r.FormValue("name") != "" {
+		// The web address stays the same, so existing links keep working.
+		name := strings.TrimSpace(r.FormValue("name"))
+		if slugify(name) == "" || len(name) > 80 {
+			http.Error(w, "Enter a name with letters or numbers", http.StatusBadRequest)
+			return
+		}
+		_, err = s.db.Exec(r.Context(), `UPDATE `+table+` SET name=$2 WHERE id=$1::bigint`, id, name)
+	} else if id != "" {
 		_, err = s.db.Exec(r.Context(), `UPDATE `+table+` SET is_active=NOT is_active WHERE id=$1::bigint`, id)
 	} else {
 		name := strings.TrimSpace(r.FormValue("name"))

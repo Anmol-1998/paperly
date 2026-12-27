@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -29,7 +30,7 @@ type AdminOrderView struct {
 	Items                                        []CartItem
 	State                                        orderState
 	History                                      []OrderEvent
-	Company, PONumber                            string
+	Company, PONumber, ShippingState             string
 	HasInvoice                                   bool
 }
 type AdminProduct struct {
@@ -44,6 +45,10 @@ type AdminProductView struct {
 	CustomImage    bool
 	GSTRate        *int
 	HSN            string
+	CategoryID     int64
+	BrandID        int64
+	Choices        AdminNewProduct
+	Notice         string
 	SKUs           []SKUView
 }
 type SelectOption struct {
@@ -68,7 +73,7 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1 OR ($1='cod' AND o.status='placed' AND o.cod_request='requested') OR ($1='refund-due' AND o.status IN ('cancelled','returned') AND o.payment_status='paid')) AND ($2='' OR strpos(lower(o.order_number||' '||u.full_name||' '||u.email::text||' '||o.shipping_phone),lower($2))>0) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status, q)
+	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1 OR ($1='cod' AND o.status='placed' AND o.cod_request='requested') OR ($1='refund-due' AND o.status IN ('cancelled','returned') AND o.payment_status='paid')) AND ($2='' OR strpos(lower(o.order_number||' '||o.shipping_name||' '||u.full_name||' '||u.email::text||' '||o.shipping_phone),lower($2))>0) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status, q)
 	if err != nil {
 		http.Error(w, "Unable to load orders", 500)
 		return
@@ -92,7 +97,7 @@ func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 	var order AdminOrderView
-	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,o.payment_method,o.cod_request,o.courier_tracking,o.company_name,o.po_number,EXISTS(SELECT 1 FROM invoices i WHERE i.order_id=o.id),count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.PaymentMethod, &order.CODRequest, &order.Tracking, &order.Company, &order.PONumber, &order.HasInvoice, &order.ItemCount)
+	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,o.payment_method,o.cod_request,o.courier_tracking,o.company_name,o.po_number,o.shipping_state,EXISTS(SELECT 1 FROM invoices i WHERE i.order_id=o.id),count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.PaymentMethod, &order.CODRequest, &order.Tracking, &order.Company, &order.PONumber, &order.ShippingState, &order.HasInvoice, &order.ItemCount)
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -248,51 +253,33 @@ func (s *Server) adminProducts(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load products", 500)
 		return
 	}
-	s.render(w, "admin_products.html", pageData{Title: "Products — " + s.cfg().Name + " Admin", User: currentUser(r), Data: map[string]any{"Products": products, "Query": r.URL.Query().Get("q")}})
+	s.render(w, "admin_products.html", pageData{Title: "Products — " + s.cfg().Name + " Admin", User: currentUser(r), Data: map[string]any{"Products": products, "Query": r.URL.Query().Get("q"), "Deleted": r.URL.Query().Get("deleted") != ""}})
 }
 func (s *Server) adminProductNew(w http.ResponseWriter, r *http.Request) {
-	data := AdminNewProduct{}
-	rows, err := s.db.Query(r.Context(), `SELECT id,name,slug FROM categories WHERE is_active ORDER BY name`)
+	choices, err := s.productChoices(r.Context(), 0, 0)
 	if err != nil {
-		http.Error(w, "Unable to load form", 500)
-		return
-	}
-	for rows.Next() {
-		var x SelectOption
-		if err := rows.Scan(&x.ID, &x.Name, &x.Slug); err != nil {
-			rows.Close()
-			http.Error(w, "Unable to load form", http.StatusInternalServerError)
-			return
-		}
-		data.Categories = append(data.Categories, x)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
 		http.Error(w, "Unable to load form", http.StatusInternalServerError)
 		return
 	}
-	rows.Close()
-	rows, err = s.db.Query(r.Context(), `SELECT id,name,slug FROM brands WHERE is_active ORDER BY name`)
+	s.render(w, "admin_new_product.html", pageData{Title: "Add product — " + s.cfg().Name + " Admin", User: currentUser(r), Data: choices})
+}
+
+// productChoices lists the active categories and brands, plus the ones a product
+// already uses.
+func (s *Server) productChoices(ctx context.Context, categoryID, brandID int64) (AdminNewProduct, error) {
+	var out AdminNewProduct
+	rows, err := s.db.Query(ctx, `SELECT id,name,slug FROM categories WHERE is_active OR id=$1 ORDER BY name`, categoryID)
 	if err != nil {
-		http.Error(w, "Unable to load form", 500)
-		return
+		return out, err
 	}
-	for rows.Next() {
-		var x SelectOption
-		if err := rows.Scan(&x.ID, &x.Name, &x.Slug); err != nil {
-			rows.Close()
-			http.Error(w, "Unable to load form", http.StatusInternalServerError)
-			return
-		}
-		data.Brands = append(data.Brands, x)
+	if out.Categories, err = pgx.CollectRows(rows, pgx.RowToStructByPos[SelectOption]); err != nil {
+		return out, err
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		http.Error(w, "Unable to load form", http.StatusInternalServerError)
-		return
+	if rows, err = s.db.Query(ctx, `SELECT id,name,slug FROM brands WHERE is_active OR id=$1 ORDER BY name`, brandID); err != nil {
+		return out, err
 	}
-	rows.Close()
-	s.render(w, "admin_new_product.html", pageData{Title: "Add product — " + s.cfg().Name + " Admin", User: currentUser(r), Data: data})
+	out.Brands, err = pgx.CollectRows(rows, pgx.RowToStructByPos[SelectOption])
+	return out, err
 }
 func (s *Server) adminProductCreate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
@@ -363,7 +350,7 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p AdminProductView
-	err = s.db.QueryRow(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),p.description,p.personalisable,p.image_media_id IS NOT NULL,p.gst_rate_bp,p.hsn_code FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.id=$1`, id).Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.Description, &p.Personalisable, &p.CustomImage, &p.GSTRate, &p.HSN)
+	err = s.db.QueryRow(r.Context(), `SELECT p.id,p.name,b.name,c.name,p.status,COALESCE('/media/'||p.image_media_id,'/static/images/products/'||p.primary_image_filename),p.description,p.personalisable,p.image_media_id IS NOT NULL,p.gst_rate_bp,p.hsn_code,p.category_id,p.brand_id FROM products p JOIN brands b ON b.id=p.brand_id JOIN categories c ON c.id=p.category_id WHERE p.id=$1`, id).Scan(&p.ID, &p.Name, &p.Brand, &p.Category, &p.Status, &p.Image, &p.Description, &p.Personalisable, &p.CustomImage, &p.GSTRate, &p.HSN, &p.CategoryID, &p.BrandID)
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -372,7 +359,7 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load product", http.StatusInternalServerError)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT s.id,s.sku_code,s.display_name,sp.amount_minor,COALESCE(i.on_hand-i.reserved,0)::int,COALESCE(i.on_hand,0)::int,COALESCE(sw.amount_minor,0),COALESCE(sw.min_quantity,0) FROM skus s JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id LEFT JOIN sku_wholesale sw ON sw.sku_id=s.id WHERE s.product_id=$1 ORDER BY s.display_name`, id)
+	rows, err := s.db.Query(r.Context(), `SELECT s.id,s.sku_code,s.display_name,sp.amount_minor,COALESCE(i.on_hand-i.reserved,0)::int,COALESCE(i.on_hand,0)::int,COALESCE(sw.amount_minor,0),COALESCE(sw.min_quantity,0),s.status<>'active' FROM skus s JOIN sku_prices sp ON sp.sku_id=s.id AND sp.valid_until IS NULL LEFT JOIN inventory_stock i ON i.sku_id=s.id LEFT JOIN sku_wholesale sw ON sw.sku_id=s.id WHERE s.product_id=$1 ORDER BY s.status,s.display_name`, id)
 	if err != nil {
 		http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
 		return
@@ -380,7 +367,7 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var v SKUView
-		if err := rows.Scan(&v.ID, &v.Code, &v.Name, &v.Price, &v.Available, &v.OnHand, &v.Wholesale.Price, &v.Wholesale.From); err != nil {
+		if err := rows.Scan(&v.ID, &v.Code, &v.Name, &v.Price, &v.Available, &v.OnHand, &v.Wholesale.Price, &v.Wholesale.From, &v.Hidden); err != nil {
 			http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
 			return
 		}
@@ -389,6 +376,19 @@ func (s *Server) adminProductEdit(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		http.Error(w, "Unable to load product variants", http.StatusInternalServerError)
 		return
+	}
+	if p.Choices, err = s.productChoices(r.Context(), p.CategoryID, p.BrandID); err != nil {
+		http.Error(w, "Unable to load product", http.StatusInternalServerError)
+		return
+	}
+	query := r.URL.Query()
+	switch {
+	case query.Get("archived") != "":
+		p.Notice = "This product has been ordered before, so it was archived instead of deleted. Customers can no longer see it."
+	case query.Get("hidden") != "":
+		p.Notice = "That option has been ordered before, so it was hidden instead of deleted."
+	case query.Get("saved") != "":
+		p.Notice = "Saved."
 	}
 	s.render(w, "admin_product.html", pageData{Title: p.Name + " — " + s.cfg().Name + " Admin", User: currentUser(r), Data: p})
 }
@@ -399,6 +399,12 @@ func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	if err != nil || len(name) < 2 || len(name) > 200 || len(description) > 3000 || (status != "draft" && status != "published" && status != "archived") {
 		http.Error(w, "Invalid product update", 400)
+		return
+	}
+	categoryID, categoryErr := parseID(r.FormValue("category_id"))
+	brandID, brandErr := parseID(r.FormValue("brand_id"))
+	if categoryErr != nil || brandErr != nil {
+		http.Error(w, "Choose a category and a brand", http.StatusBadRequest)
 		return
 	}
 	var gstRate *int
@@ -433,7 +439,7 @@ func (s *Server) adminProductUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tag, err := tx.Exec(r.Context(), `UPDATE products SET name=$4,personalisable=$5,gst_rate_bp=$6,hsn_code=$7,description=$2,status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,now()) ELSE NULL END,updated_at=now() WHERE id=$1`, id, description, status, name, r.FormValue("personalisable") != "", gstRate, hsn)
+	tag, err := tx.Exec(r.Context(), `UPDATE products SET name=$4,personalisable=$5,gst_rate_bp=$6,hsn_code=$7,category_id=$8,brand_id=$9,description=$2,status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,now()) ELSE NULL END,updated_at=now() WHERE id=$1`, id, description, status, name, r.FormValue("personalisable") != "", gstRate, hsn, categoryID, brandID)
 	if err != nil || tag.RowsAffected() != 1 {
 		http.Error(w, "Unable to update product", 500)
 		return

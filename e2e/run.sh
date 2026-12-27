@@ -19,9 +19,13 @@ go run ./cmd/migrate up >/dev/null
 go build -o "$work/web" ./cmd/web
 i=1
 while [ "$i" -le "${1:-1}" ]; do
-	"$work/web" >"$work/web.log" 2>&1 & pid=$!
-	n=0; until curl -fs "$E2E_BASE/readyz" >/dev/null 2>&1; do n=$((n+1)); [ $n -lt 50 ] || { cat "$work/web.log"; exit 1; }; sleep 0.2; done
-	echo "run $i"; for flow in e2e/*_flow.py; do python3 "$flow" || { grep ERROR "$work/web.log" || true; exit 1; }; done
-	kill "$pid"; wait "$pid" 2>/dev/null || true; pid=
+	echo "run $i"
+	for flow in e2e/*_flow.py; do
+		# A fresh start for each flow, because sign-ups are limited per visitor.
+		"$work/web" >"$work/web.log" 2>&1 & pid=$!
+		n=0; until curl -fs "$E2E_BASE/readyz" >/dev/null 2>&1; do n=$((n+1)); [ $n -lt 50 ] || { cat "$work/web.log"; exit 1; }; sleep 0.2; done
+		python3 "$flow" || { grep ERROR "$work/web.log" || true; exit 1; }
+		kill "$pid"; wait "$pid" 2>/dev/null || true; pid=
+	done
 	i=$((i + 1))
 done

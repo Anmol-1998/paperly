@@ -30,6 +30,8 @@ The shop is called "Paperless" until you change it under Admin, Shop look. The i
 - Inventory editing that cannot reduce stock below existing reservations
 - Shop name, text, colours, lettering, logo and pictures editable without a deployment
 - Photo upload, product options, categories, brands, customers and feedback
+- Products and options can be added, edited, hidden and deleted; anything already ordered is kept but hidden
+- Orders for phone and shop customers, and delivery corrections until a parcel is sent
 - Cash on delivery approval, cash recording, returns and online refunds
 - Audit events for product, inventory, and order status changes
 

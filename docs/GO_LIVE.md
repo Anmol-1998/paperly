@@ -34,6 +34,8 @@ Swap in the live Razorpay keys, add the same webhook in live mode, and start aga
 
 ## Every day
 
+- For someone who calls or comes to the shop, use Admin, Orders, New order for a customer.
+- Deleting a product or option that was ever ordered hides it instead, so past orders stay correct. Orders are cancelled, never deleted.
 - The Admin overview lists what needs you: cash on delivery requests, orders to pack, cash to record and refunds due.
 - Unpaid orders are cancelled after the time set under Shop look, and their stock goes back on sale.
 

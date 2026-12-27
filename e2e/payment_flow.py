@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 import urllib.request
 import uuid
 
@@ -25,9 +26,20 @@ def sign(secret, message):
     return hmac.new(os.environ[secret].encode(), message, hashlib.sha256).hexdigest()
 
 
+def wait_for_checkout(page):
+    # The page's security policy blocks Playwright's own wait_for_function.
+    for _ in range(80):
+        page.wait_for_load_state()
+        if page.evaluate("Boolean(window.checkout)"):
+            return
+        time.sleep(0.1)
+    raise AssertionError("the payment form did not open")
+
+
 def pay_at_provider(page, amount):
-    page.click("text=/^Pay .* online$/")
-    page.wait_for_function("window.checkout")
+    with page.expect_navigation():
+        page.click("text=/^Pay .* online$/")
+    wait_for_checkout(page)
     options = page.evaluate("({order_id: checkout.order_id, key: checkout.key})")
     assert options["key"] == os.environ["RAZORPAY_KEY_ID"]
     assert os.environ["RAZORPAY_KEY_SECRET"] not in page.content()
@@ -56,7 +68,7 @@ def main():
         payment = pay_at_provider(shop, 100000)
         shot(shop, "pay")
         signature = sign("RAZORPAY_KEY_SECRET", f"{payment['order_id']}|{payment['id']}".encode())
-        shop.wait_for_function("window.checkout")
+        wait_for_checkout(shop)
         with shop.expect_navigation():
             shop.evaluate("r => checkout.handler(r)", {"razorpay_payment_id": payment["id"], "razorpay_order_id": payment["order_id"], "razorpay_signature": signature})
         expect(shop, "Paid", missing=["Cancel this order", "waiting for the bank", "Ask for cash"])

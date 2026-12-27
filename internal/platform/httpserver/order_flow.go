@@ -27,6 +27,9 @@ func (o orderState) Closed() bool {
 func (o orderState) CanPay() bool {
 	return o.unpaid() && (o.Status == "placed" || o.Status == "processing")
 }
+func (o orderState) CanEditDelivery() bool {
+	return o.Status == "placed" || o.Status == "processing"
+}
 func (o orderState) CanRefundOnline() bool { return o.PaymentMethod == "online" && o.Payment == "paid" }
 
 func (o orderState) CanRequestCOD() bool {
@@ -65,6 +68,7 @@ type orderAction struct {
 	audit   string
 	restock bool
 	denied  string
+	args    []any // Values for $2 and up in update.
 }
 
 // adminOrderActions are the changes an administrator can make besides moving an
@@ -127,8 +131,8 @@ func (s *Server) applyOrderAction(w http.ResponseWriter, r *http.Request, action
 			return fail(err)
 		}
 	}
-	// action.update is one of the constants above and never contains user input.
-	if _, err := tx.Exec(ctx, `UPDATE orders SET `+action.update+`,updated_at=now() WHERE id=$1`, order.ID); err != nil {
+	// action.update is a constant. User input is only ever passed in action.args.
+	if _, err := tx.Exec(ctx, `UPDATE orders SET `+action.update+`,updated_at=now() WHERE id=$1`, append([]any{order.ID}, action.args...)...); err != nil {
 		return fail(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id) VALUES($1,$2,'order',$3)`, currentUser(r).ID, action.audit, order.ID); err != nil {
@@ -280,7 +284,9 @@ var auditText = map[string]string{
 	"order.cod_requested": "Cash on delivery requested", "order.cod_approved": "Cash on delivery approved",
 	"order.cod_declined": "Cash on delivery declined", "order.cash_recorded": "Cash received",
 	"order.returned_unpaid": "Parcel came back, stock added back", "order.cash_refunded": "Cash refunded, stock added back",
-	"order.paid_online": "Paid online", "order.payment_failed": "Online payment failed", "order.refunded_online": "Payment refunded",
+	"order.created_by_shop": "Order made by the shop", "order.counter_sale": "Paid in cash and handed over",
+	"order.delivery_updated": "Delivery details changed",
+	"order.paid_online":      "Paid online", "order.payment_failed": "Online payment failed", "order.refunded_online": "Payment refunded",
 	"order.expired_unpaid": "Cancelled: payment time ran out", "order.cancelled_by_customer": "Cancelled by the customer",
 }
 

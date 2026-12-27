@@ -158,6 +158,7 @@ func loadTemplates(pattern string) *template.Template {
 		"money":       formatMoney,
 		"rupees":      rupees,
 		"states":      stateOptions,
+		"counter":     func(email string) bool { return email == counterEmail },
 		"rate":        func(bp *int) string { return rupees(int64(*bp)) },
 		"initials":    initials,
 		"firstLetter": firstLetter,
@@ -224,6 +225,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/products", s.requireAdmin(s.verifyCSRF(s.adminProductCreate)))
 	mux.HandleFunc("GET /admin/products/{id}", s.requireAdmin(s.adminProductEdit))
 	mux.HandleFunc("POST /admin/products/{id}", s.requireAdmin(s.verifyCSRF(s.adminProductUpdate)))
+	mux.HandleFunc("POST /admin/products/{id}/delete", s.requireAdmin(s.verifyCSRF(s.adminProductDelete)))
+	mux.HandleFunc("POST /admin/options/{skuID}", s.requireAdmin(s.verifyCSRF(s.adminOptionUpdate)))
+	mux.HandleFunc("GET /admin/orders/new", s.requireAdmin(s.adminOrderNew))
+	mux.HandleFunc("POST /admin/orders", s.requireAdmin(s.verifyCSRF(s.adminOrderCreate)))
+	mux.HandleFunc("POST /admin/orders/{number}/delivery", s.requireAdmin(s.verifyCSRF(s.adminOrderDelivery)))
 	mux.HandleFunc("POST /admin/products/{id}/image", s.requireAdmin(s.verifyCSRF(s.adminProductImage)))
 	mux.HandleFunc("POST /admin/products/{id}/variants", s.requireAdmin(s.verifyCSRF(s.adminVariantCreate)))
 	mux.HandleFunc("GET /business", s.requireUser(s.businessPage))
@@ -402,6 +408,8 @@ func withQueryValue(destination, key, value string) string {
 	parsed.RawQuery = query.Encode()
 	return parsed.RequestURI()
 }
+func itoa(id int64) string { return strconv.FormatInt(id, 10) }
+
 func initials(v string) string {
 	fields := strings.Fields(v)
 	if len(fields) == 0 {

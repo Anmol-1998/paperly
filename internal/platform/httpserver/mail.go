@@ -117,6 +117,8 @@ var orderEmails = map[string][2]string{
 	"order.cancelled_by_customer": {"Your order was cancelled", "As you asked, this order for %s is cancelled."},
 	"order.expired_unpaid":        {"Your order was cancelled", "We did not receive payment of %s in time, so this order is cancelled. You are welcome to order again."},
 	"order.refunded_online":       {"Your refund is on its way", "We have refunded %s to the way you paid. Your bank may take a few days to show it."},
+	"order.counter_sale":          {"Thank you for shopping with us", "You paid %s in our shop."},
+	"order.delivery_updated":      {"Delivery details changed", "We changed the delivery details of this order for %s. Please check them, and tell us if anything is wrong."},
 	"order.cash_refunded":         {"Your refund", "We have recorded a cash refund of %s."},
 }
 
@@ -130,6 +132,9 @@ func (s *Server) emailOrder(ctx context.Context, tx pgx.Tx, orderID int64, event
 	var total int64
 	if err := tx.QueryRow(ctx, `SELECT u.email::text,o.shipping_name,o.order_number,o.total_minor,o.courier_tracking FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1`, orderID).Scan(&to, &name, &number, &total, &tracking); err != nil {
 		return err
+	}
+	if to == counterEmail {
+		return nil
 	}
 	c := s.cfg()
 	if event == "order.cod_requested" {

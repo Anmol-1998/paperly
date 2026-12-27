@@ -18,7 +18,7 @@ const (
 )
 
 func (u *User) MaxQuantity() int {
-	if u != nil && u.Business {
+	if u != nil && (u.Business || u.Role == "admin") {
 		return maxBusinessQuantity
 	}
 	return maxCustomerQuantity

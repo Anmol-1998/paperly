@@ -34,6 +34,7 @@ type SKUView struct {
 	Available  int
 	OnHand     int
 	Wholesale  Wholesale
+	Hidden     bool
 }
 type ProductView struct {
 	ProductCard

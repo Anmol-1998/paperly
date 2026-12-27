@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -13,8 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-func itoa(id int64) string { return strconv.FormatInt(id, 10) }
 
 type orderFlow struct {
 	t       *testing.T
@@ -176,15 +173,15 @@ func TestAdminCanSaveStockPriceAndProduct(t *testing.T) {
 	if got := serveAsUser(stock, fixture.userID, http.MethodPost, "/", url.Values{"on_hand": {"9"}, "price": {"125"}, "next": {"/admin"}}, ""); got.Code != done {
 		t.Fatalf("save stock = %d: %s", got.Code, got.Body)
 	}
-	var productID int64
-	if err := pool.QueryRow(context.Background(), `SELECT product_id FROM skus WHERE id=$1`, fixture.skuID).Scan(&productID); err != nil {
+	var productID, categoryID, brandID int64
+	if err := pool.QueryRow(context.Background(), `SELECT p.id,p.category_id,p.brand_id FROM skus s JOIN products p ON p.id=s.product_id WHERE s.id=$1`, fixture.skuID).Scan(&productID, &categoryID, &brandID); err != nil {
 		t.Fatal(err)
 	}
 	product := func(w http.ResponseWriter, r *http.Request) {
 		r.SetPathValue("id", itoa(productID))
 		server.adminProductUpdate(w, r)
 	}
-	if got := serveAsUser(product, fixture.userID, http.MethodPost, "/", url.Values{"status": {"published"}, "description": {"Updated"}, "name": {"Renamed " + itoa(productID)}}, ""); got.Code != done {
+	if got := serveAsUser(product, fixture.userID, http.MethodPost, "/", url.Values{"status": {"published"}, "description": {"Updated"}, "name": {"Renamed " + itoa(productID)}, "category_id": {itoa(categoryID)}, "brand_id": {itoa(brandID)}}, ""); got.Code != done {
 		t.Fatalf("save product = %d: %s", got.Code, got.Body)
 	}
 }
