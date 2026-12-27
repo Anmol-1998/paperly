@@ -58,3 +58,26 @@ jobs:
         run: deploy/backup.sh && deploy/restore-check.sh
       - name: Build container
         run: docker build .
+
+  # A clean computer with only Docker, following the README's local setup.
+  readme-start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the shop the way the README says
+        run: |
+          cp .env.example .env
+          sed -i 's/^ADMIN_EMAIL=.*/ADMIN_EMAIL=admin@example.com/; s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=only-for-this-test-run/' .env
+          docker compose up --build --detach
+          timeout 120 sh -c 'until curl -fs http://127.0.0.1:8080/readyz >/dev/null; do sleep 1; done' || { docker compose logs; exit 1; }
+      - name: Open the shop and sign in as the administrator
+        run: |
+          curl -fs http://127.0.0.1:8080/ | grep -q "Unicorn Diary"
+          token=$(curl -fs -c jar http://127.0.0.1:8080/login | grep -o 'name="csrf_token" value="[^"]*"' | head -1 | sed 's/.*value="//; s/"$//')
+          curl -s -b jar -c jar -o /dev/null -H "Origin: http://127.0.0.1:8080" --data-urlencode "csrf_token=$token" -d email=admin@example.com -d password=only-for-this-test-run http://127.0.0.1:8080/login
+          test "$(curl -s -b jar -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/admin)" = 200
+          docker compose down && docker compose up --detach
+          timeout 60 sh -c 'until curl -fs http://127.0.0.1:8080/readyz >/dev/null; do sleep 1; done'
+          test "$(curl -s -b jar -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/admin)" = 200 # Data and sign-in survive a restart.
+          docker compose down -v
