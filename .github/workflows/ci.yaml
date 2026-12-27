@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: Playwright and the PostgreSQL client tools depend on it
     services:
       postgres:
         image: postgres:16.15-bookworm
@@ -32,6 +32,9 @@ jobs:
         with:
           go-version: '1.27.1'
           cache: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Lint formatting
         run: test -z "$(gofmt -l .)"
       - name: Lint Go code
