@@ -45,7 +45,7 @@ jobs:
         run: go test -race ./...
       - name: Browser tests
         run: |
-          pip install playwright==1.55.0
+          pip install playwright==1.63.0
           playwright install --with-deps chromium
           e2e/run.sh 1
       - name: Backup and restore
