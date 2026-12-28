@@ -3,6 +3,7 @@ package httpserver
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -22,4 +23,40 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	fmt.Fprintf(w, "# HELP paperly_process_uptime_seconds Process uptime in seconds.\n")
 	fmt.Fprintf(w, "# TYPE paperly_process_uptime_seconds gauge\n")
 	fmt.Fprintf(w, "paperly_process_uptime_seconds %.0f\n", uptime)
+}
+
+// loggedResponse remembers how a request ended, so the log can say so. For a
+// failure it also keeps the message that the visitor saw.
+type loggedResponse struct {
+	http.ResponseWriter
+	status  int
+	reason  string
+	started bool
+}
+
+func (l *loggedResponse) WriteHeader(status int) {
+	if !l.started {
+		l.status, l.started = status, status >= 200
+	}
+	l.ResponseWriter.WriteHeader(status)
+}
+
+func (l *loggedResponse) Write(b []byte) (int, error) {
+	l.started = true
+	if l.status >= 500 && l.reason == "" {
+		l.reason = strings.TrimSpace(string(b[:min(len(b), 200)]))
+	}
+	return l.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the real response.
+func (l *loggedResponse) Unwrap() http.ResponseWriter { return l.ResponseWriter }
+
+// withoutLog is the real response. http.MaxBytesReader needs it to close the
+// connection after a request that is too large.
+func withoutLog(w http.ResponseWriter) http.ResponseWriter {
+	if l, ok := w.(*loggedResponse); ok {
+		return l.ResponseWriter
+	}
+	return w
 }

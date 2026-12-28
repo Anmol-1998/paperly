@@ -45,6 +45,7 @@ func TestLoadRejectsInvalidEnvironmentAndShippingValues(t *testing.T) {
 		t.Fatal("Load() accepted invalid shipping threshold")
 	}
 
+	t.Setenv("FREE_SHIPPING_THRESHOLD_MINOR", "")
 	setMinimumEnvironment(t)
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("SEED_DEMO_DATA", "true")

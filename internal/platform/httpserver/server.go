@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/anmol/stationery-commerce/internal/platform/database"
 )
 
 type ReadinessChecker interface{ Ping(context.Context) error }
@@ -250,7 +252,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 func (s *Server) bodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			r.Body = http.MaxBytesReader(withoutLog(w), r.Body, 1<<20)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -264,8 +266,14 @@ func (s *Server) requestContext(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-ID", requestID)
 		s.requestCount.Add(1)
 		started := time.Now()
-		next.ServeHTTP(w, r)
-		s.logger.InfoContext(r.Context(), "http request", "request_id", requestID, "method", r.Method, "path", r.URL.Path, "duration_ms", time.Since(started).Milliseconds())
+		logged := &loggedResponse{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(logged, r.WithContext(database.WithRequestID(r.Context(), requestID)))
+		fields := []any{"request_id", requestID, "method", r.Method, "path", r.URL.Path, "status", logged.status, "duration_ms", time.Since(started).Milliseconds()}
+		if logged.status >= 500 {
+			s.logger.ErrorContext(r.Context(), "http request", append(fields, "reason", logged.reason)...)
+			return
+		}
+		s.logger.InfoContext(r.Context(), "http request", fields...)
 	})
 }
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {

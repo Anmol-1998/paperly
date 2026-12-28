@@ -57,6 +57,10 @@ Distributed infrastructure is intentionally absent. Redis, Kafka, Elasticsearch,
 Important decisions live in [`docs/decisions/`](docs/decisions/).
 The client and production handoff sequence is in [`docs/PRODUCTION_RUNBOOK.md`](docs/PRODUCTION_RUNBOOK.md).
 
+## Working on the code
+
+Start with [find your way](docs/FIND-YOUR-WAY.md), and use [find out what went wrong](docs/DEBUGGING.md) when something breaks. AI tools read [AGENTS.md](AGENTS.md).
+
 ## Requirements
 
 - Go 1.27.1 or newer
@@ -98,6 +102,7 @@ The administrator is created or promoted during startup. Existing passwords are 
 | `COOKIE_SECURE` | production | `false` | Must be `true` behind HTTPS |
 | `SEED_DEMO_DATA` | no | true outside production | Must be `false` in production; migration cleanup fails closed if fixture orders exist |
 | `PAYMENT_MODE` | no | `manual` | Current release only supports manual/demo mode; web startup refuses it in production |
+| `LOG_SQL` | no | `false` | `true` writes every database query to the log, without its values |
 | `STORE_NAME` | no | `Paperly` | Customer-facing store name |
 | `STORE_TAGLINE` | no | — | Customer-facing tagline |
 | `STORE_DESCRIPTION` | no | — | Default page/meta description |

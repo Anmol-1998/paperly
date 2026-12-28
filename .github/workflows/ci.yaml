@@ -34,6 +34,8 @@ jobs:
           cache: true
       - name: Lint formatting
         run: test -z "$(gofmt -l .)"
+      - name: Check that the guides name real files and functions
+        run: python3 docs/check_guides.py
       - name: Lint Go code
         run: go vet ./...
       - name: Apply migrations

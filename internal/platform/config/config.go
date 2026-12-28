@@ -31,6 +31,7 @@ type Config struct {
 	ShippingFlatMinor int64
 	SeedDemoData      bool
 	PaymentMode       string
+	LogSQL            bool
 }
 
 func Load() (Config, error) {
@@ -72,6 +73,10 @@ func load(validateRuntime bool) (Config, error) {
 	if err != nil || shippingFlatMinor < 0 {
 		return Config{}, errors.New("SHIPPING_FLAT_RATE_MINOR must be a non-negative integer")
 	}
+	logSQL, err := strconv.ParseBool(envOrDefault("LOG_SQL", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse LOG_SQL: %w", err)
+	}
 
 	cfg := Config{
 		Environment:       environment,
@@ -95,6 +100,7 @@ func load(validateRuntime bool) (Config, error) {
 		ShippingFlatMinor: shippingFlatMinor,
 		SeedDemoData:      seedDemoData,
 		PaymentMode:       paymentMode,
+		LogSQL:            logSQL,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")

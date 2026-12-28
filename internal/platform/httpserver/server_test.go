@@ -193,3 +193,25 @@ func newTestServer(checker ReadinessChecker) *Server {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return &Server{logger: logger, ready: checker, templates: nil}
 }
+
+func TestFailedRequestIsLoggedWithItsReason(t *testing.T) {
+	server := newTestServer(readinessStub{})
+	var out strings.Builder
+	server.logger = slog.New(slog.NewJSONHandler(&out, nil))
+	page := server.requestContext(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Unable to load order", http.StatusInternalServerError)
+	}))
+	response := httptest.NewRecorder()
+	page.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/orders/1", nil))
+
+	for _, want := range []string{`"level":"ERROR"`, `"status":500`, `"reason":"Unable to load order"`, response.Header().Get("X-Request-ID")} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("log %q lacks %q", out.String(), want)
+		}
+	}
+	out.Reset()
+	server.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if !strings.Contains(out.String(), `"level":"INFO"`) || !strings.Contains(out.String(), `"status":200`) {
+		t.Errorf("log %q does not say that the request worked", out.String())
+	}
+}
