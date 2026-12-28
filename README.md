@@ -69,6 +69,10 @@ Distributed infrastructure is intentionally absent. Redis, Kafka, Elasticsearch,
 Important decisions live in [`docs/decisions/`](docs/decisions/).
 The client and production handoff sequence is in [`docs/PRODUCTION_RUNBOOK.md`](docs/PRODUCTION_RUNBOOK.md).
 
+## Working on the code
+
+Start with [find your way](docs/FIND-YOUR-WAY.md), and use [find out what went wrong](docs/DEBUGGING.md) when something breaks. AI tools read [AGENTS.md](AGENTS.md).
+
 ## Demo
 
 [Watch the video](demo/paperless-demo.mp4) (2 minutes) or [read it step by step](demo/README.md): one order from the shop to the doorstep, as the customer and as the owner.
@@ -122,6 +126,7 @@ The administrator is created or promoted during startup. Existing passwords are 
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | with razorpay | — | Payment keys, from the environment only |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | no | — | Email sending; off until `SMTP_HOST` is set |
 | `TRUST_PROXY` | no | `false` | `true` only behind your own reverse proxy |
+| `LOG_SQL` | no | `false` | `true` writes every database query to the log, without its values |
 | `STORE_NAME` | no | `Paperless` | Customer-facing store name |
 | `STORE_TAGLINE` | no | — | Customer-facing tagline |
 | `STORE_DESCRIPTION` | no | — | Default page/meta description |

@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Shop",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/cmd/web",
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "env": {
+        "DATABASE_URL": "postgres://stationery:change-me@127.0.0.1:5433/stationery?sslmode=disable",
+        "HTTP_ADDR": "127.0.0.1:8080"
+      }
+    },
+    {
+      "name": "Tests in this file's folder",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${fileDirname}",
+      "env": {
+        "DATABASE_URL": "postgres://stationery:change-me@127.0.0.1:5433/stationery_test?sslmode=disable"
+      }
+    }
+  ]
+}

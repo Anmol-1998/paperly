@@ -43,6 +43,7 @@ type Config struct {
 	SMTPPassword      string
 	SMTPFrom          string
 	TrustProxy        bool
+	LogSQL            bool
 }
 
 func Load() (Config, error) {
@@ -99,6 +100,10 @@ func load(validateRuntime bool) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse TRUST_PROXY: %w", err)
 	}
+	logSQL, err := strconv.ParseBool(envOrDefault("LOG_SQL", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse LOG_SQL: %w", err)
+	}
 	unpaidHold, err := time.ParseDuration(envOrDefault("UNPAID_ORDER_HOLD", "24h"))
 	if err != nil || unpaidHold <= 0 {
 		return Config{}, errors.New("UNPAID_ORDER_HOLD must be a positive duration such as 24h")
@@ -137,6 +142,7 @@ func load(validateRuntime bool) (Config, error) {
 		SMTPPassword:      os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:          os.Getenv("SMTP_FROM"),
 		TrustProxy:        trustProxy,
+		LogSQL:            logSQL,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")

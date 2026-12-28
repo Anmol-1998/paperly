@@ -1,6 +1,7 @@
 .env
 .idea/
-.vscode/
+.vscode/*
+!.vscode/launch.json
 bin/
 coverage.out
 *.log
