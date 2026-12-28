@@ -1,6 +1,6 @@
-# Paperly — Stationery Commerce
+# Paperless — Stationery Shop
 
-Paperly is a production-oriented stationery storefront and operations application built as a Go/PostgreSQL modular monolith. It serves accessible, responsive HTML with minimal browser-side complexity and demonstrates transactional commerce, secure account management, authorization, catalogue operations, and realistic inventory behavior.
+Paperless (first called Paperly) is a production-oriented stationery storefront and operations application built as a Go/PostgreSQL modular monolith. It serves accessible, responsive HTML with minimal browser-side complexity and demonstrates transactional commerce, secure account management, authorization, catalogue operations, and realistic inventory behavior.
 
 The shop is called "Paperless" until you change it under Admin, Shop look. The included products and prices are samples. Online payment is off until Razorpay keys are configured. To put it online, follow [`docs/GO_LIVE.md`](docs/GO_LIVE.md).
 
@@ -11,13 +11,15 @@ The shop is called "Paperless" until you change it under Admin, Shop look. The i
 - Responsive storefront with product search, category browsing, and filter-preserving pagination
 - Product detail pages with live variant prices and availability
 - Email/password registration and sign-in
-- Persistent customer carts
+- Guest checkout with an email address only; making an account later keeps the orders
+- Persistent customer carts, and coupon codes
+- Reviews from people who received the product, shown after the shop has read them
 - Quantity validation against current stock
 - Checkout with delivery details, idempotent submission, and immutable order-item snapshots
 - Customer-owned order history and order details
 - Online payment through Razorpay, or cash on delivery when an administrator approves it
 - Names printed on pouches and diaries, order emails, password reset and feedback
-- Business accounts with wholesale prices, purchase order numbers and GST invoices
+- Business accounts with wholesale prices, purchase order numbers and GST invoices, with credit notes for refunds
 
 ### Administration
 
@@ -32,6 +34,7 @@ The shop is called "Paperless" until you change it under Admin, Shop look. The i
 - Photo upload, product options, categories, brands, customers and feedback
 - Products and options can be added, edited, hidden and deleted; anything already ordered is kept but hidden
 - Orders for phone and shop customers, and delivery corrections until a parcel is sent
+- Coupons with a percentage or amount, a smallest order, a limit and a last day
 - Cash on delivery approval, cash recording, returns and online refunds
 - Audit events for product, inventory, and order status changes
 
@@ -50,6 +53,7 @@ The shop is called "Paperless" until you change it under Admin, Shop look. The i
 - Liveness/readiness endpoints, structured logs, request IDs, timeouts, and graceful shutdown
 - Prometheus-compatible process/request metrics at `/metrics`
 - Signed, repeat-safe payment webhooks and refunds that cannot run twice
+- Razorpay is asked about payments whose message never arrived, and always before an unpaid order is cancelled
 - Uploaded photos are re-encoded, which removes hidden location data
 - Basic per-process rate limiting for registration and login attempts
 - Configurable store identity, support details, shipping threshold, and delivery charge

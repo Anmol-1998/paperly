@@ -21,6 +21,7 @@ import (
 type fakeProvider struct {
 	orders, refunds atomic.Int64
 	failRefund      atomic.Bool
+	down            atomic.Bool
 	payment         razorpayPayment
 }
 
@@ -30,6 +31,14 @@ func (p *fakeProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case p.down.Load():
+		w.WriteHeader(http.StatusBadGateway)
+	case strings.HasPrefix(r.URL.Path, "/v1/orders/"):
+		items := []razorpayPayment{}
+		if p.payment.ID != "" && strings.Contains(r.URL.Path, "/"+p.payment.OrderID+"/") {
+			items = append(items, p.payment)
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
 	case r.URL.Path == "/v1/orders":
 		var body struct{ Amount int64 }
 		_ = json.NewDecoder(r.Body).Decode(&body)

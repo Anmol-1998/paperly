@@ -41,6 +41,7 @@ type InvoiceLine struct {
 	Name, HSN                         string
 	Quantity                          int
 	RateBP                            int
+	Discount                          int64 `json:",omitempty"`
 	Taxable, CGST, SGST, IGST, Amount int64
 }
 
@@ -53,6 +54,9 @@ type Invoice struct {
 	Lines                         []InvoiceLine
 	Total                         InvoiceLine
 	SameState                     bool
+	// Set only on a credit note: the invoice it takes back.
+	Against     string    `json:",omitempty"`
+	AgainstDate time.Time `json:",omitzero"`
 }
 
 func percent(bp int) string { return rupees(int64(bp)) + "%" }
@@ -75,7 +79,27 @@ func taxLine(l InvoiceLine, sameState bool) InvoiceLine {
 	return l
 }
 
-func buildInvoice(seller, buyer InvoiceParty, lines []InvoiceLine, shipping int64) Invoice {
+// spreadDiscount takes a discount off the lines in proportion to their price. The
+// parts always add up to the whole discount.
+func spreadDiscount(lines []InvoiceLine, discount int64) {
+	var total, before, given int64
+	for _, l := range lines {
+		total += l.Amount
+	}
+	for i := range lines {
+		if discount == 0 || total == 0 {
+			return
+		}
+		before += lines[i].Amount
+		upTo := discount * before / total
+		lines[i].Discount = upTo - given
+		lines[i].Amount -= lines[i].Discount
+		given = upTo
+	}
+}
+
+func buildInvoice(seller, buyer InvoiceParty, lines []InvoiceLine, shipping, discount int64) Invoice {
+	spreadDiscount(lines, discount)
 	doc := Invoice{Seller: seller, Buyer: buyer, SameState: seller.StateCode == buyer.StateCode}
 	if shipping > 0 {
 		// Delivery follows the goods it carries. With mixed rates the highest is used.
@@ -90,6 +114,7 @@ func buildInvoice(seller, buyer InvoiceParty, lines []InvoiceLine, shipping int6
 	for _, l := range lines {
 		l = taxLine(l, doc.SameState)
 		doc.Lines = append(doc.Lines, l)
+		doc.Total.Discount += l.Discount
 		doc.Total.Taxable += l.Taxable
 		doc.Total.CGST += l.CGST
 		doc.Total.SGST += l.SGST
@@ -125,9 +150,9 @@ func (s *Server) issueInvoice(ctx context.Context, tx pgx.Tx, orderID int64) err
 	}
 	var exists bool
 	var orderNumber, po, stateCode string
-	var shipping, total int64
+	var shipping, discount, total int64
 	var buyer InvoiceParty
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM invoices WHERE order_id=o.id),order_number,po_number,shipping_state,shipping_minor,total_minor,shipping_name,company_name,shipping_address,buyer_gstin FROM orders o WHERE id=$1 FOR UPDATE`, orderID).Scan(&exists, &orderNumber, &po, &stateCode, &shipping, &total, &buyer.Name, &buyer.Company, &buyer.Address, &buyer.GSTIN); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM invoices WHERE order_id=o.id),order_number,po_number,shipping_state,shipping_minor,discount_minor,total_minor,shipping_name,company_name,shipping_address,buyer_gstin FROM orders o WHERE id=$1 FOR UPDATE`, orderID).Scan(&exists, &orderNumber, &po, &stateCode, &shipping, &discount, &total, &buyer.Name, &buyer.Company, &buyer.Address, &buyer.GSTIN); err != nil {
 		return err
 	}
 	if exists {
@@ -159,7 +184,7 @@ func (s *Server) issueInvoice(ctx context.Context, tx pgx.Tx, orderID int64) err
 		return err
 	}
 	seller := InvoiceParty{Name: c.BusinessName, Address: c.BusinessAddress, GSTIN: c.SellerGSTIN, StateCode: c.SellerGSTIN[:2], State: indianStates[c.SellerGSTIN[:2]]}
-	doc := buildInvoice(seller, buyer, lines, shipping)
+	doc := buildInvoice(seller, buyer, lines, shipping, discount)
 	if doc.Total.Amount != total {
 		return fmt.Errorf("invoice total %d does not match order total %d", doc.Total.Amount, total)
 	}
@@ -178,6 +203,67 @@ func (s *Server) issueInvoice(ctx context.Context, tx pgx.Tx, orderID int64) err
 	return err
 }
 
+// issueCreditNote takes back an order's tax invoice, once. An order without an
+// invoice needs none. Numbers have no gaps, in the same way as invoices.
+func (s *Server) issueCreditNote(ctx context.Context, tx pgx.Tx, orderID int64) error {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT document FROM invoices WHERE order_id=$1 AND NOT EXISTS(SELECT 1 FROM credit_notes WHERE order_id=$1)`, orderID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	var doc Invoice
+	if err == nil {
+		err = json.Unmarshal(raw, &doc)
+	}
+	if err != nil {
+		return err
+	}
+	doc.Against, doc.AgainstDate, doc.Issued = doc.Number, doc.Issued, time.Now().In(india)
+	year := financialYear(doc.Issued)
+	var sequence int
+	if err := tx.QueryRow(ctx, `INSERT INTO credit_note_counters(financial_year,last_number) VALUES($1,1) ON CONFLICT(financial_year) DO UPDATE SET last_number=credit_note_counters.last_number+1 RETURNING last_number`, year).Scan(&sequence); err != nil {
+		return err
+	}
+	doc.Number = fmt.Sprintf("CRN/%s/%05d", year, sequence)
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO credit_notes(order_id,number,document,issued_at) VALUES($1,$2,$3,$4)`, orderID, doc.Number, encoded, doc.Issued)
+	return err
+}
+
+// adminCreditNoteCreate covers orders refunded before their invoice was made.
+func (s *Server) adminCreditNoteCreate(w http.ResponseWriter, r *http.Request) {
+	ctx, number := r.Context(), r.PathValue("number")
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		order, err := lockOrder(ctx, tx, number, 0)
+		if err != nil {
+			return err
+		}
+		if order.Payment != "refunded" && order.Status != "returned" {
+			return invoiceProblem("A credit note is made when an order is refunded or comes back.")
+		}
+		return s.issueCreditNote(ctx, tx, order.ID)
+	})
+	s.finishDocument(w, r, err, "/orders/"+number+"/credit-note")
+}
+
+func (s *Server) finishDocument(w http.ResponseWriter, r *http.Request, err error, page string) {
+	var problem invoiceProblem
+	switch {
+	case errors.As(err, &problem):
+		http.Error(w, problem.Error(), http.StatusConflict)
+	case errors.Is(err, pgx.ErrNoRows):
+		http.NotFound(w, r)
+	case err != nil:
+		s.logger.Error("make tax document", "page", page, "error", err)
+		http.Error(w, "Unable to make the document", http.StatusInternalServerError)
+	default:
+		http.Redirect(w, r, page, http.StatusSeeOther)
+	}
+}
+
 func (s *Server) adminInvoiceCreate(w http.ResponseWriter, r *http.Request) {
 	ctx, number := r.Context(), r.PathValue("number")
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -190,26 +276,23 @@ func (s *Server) adminInvoiceCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return s.issueInvoice(ctx, tx, order.ID)
 	})
-	var problem invoiceProblem
-	switch {
-	case errors.As(err, &problem):
-		http.Error(w, problem.Error(), http.StatusConflict)
-	case errors.Is(err, pgx.ErrNoRows):
-		http.NotFound(w, r)
-	case err != nil:
-		s.logger.Error("make invoice", "order", number, "error", err)
-		http.Error(w, "Unable to make the invoice", http.StatusInternalServerError)
-	default:
-		http.Redirect(w, r, "/orders/"+number+"/invoice", http.StatusSeeOther)
-	}
+	s.finishDocument(w, r, err, "/orders/"+number+"/invoice")
 }
 
 // invoicePage shows an invoice to the customer who placed the order and to
 // administrators.
 func (s *Server) invoicePage(w http.ResponseWriter, r *http.Request) {
+	s.taxDocument(w, r, "Tax invoice", `SELECT i.document FROM invoices i JOIN orders o ON o.id=i.order_id WHERE o.order_number=$1 AND (o.user_id=$2 OR $3)`)
+}
+
+func (s *Server) creditNotePage(w http.ResponseWriter, r *http.Request) {
+	s.taxDocument(w, r, "Credit note", `SELECT c.document FROM credit_notes c JOIN orders o ON o.id=c.order_id WHERE o.order_number=$1 AND (o.user_id=$2 OR $3)`)
+}
+
+func (s *Server) taxDocument(w http.ResponseWriter, r *http.Request, title, query string) {
 	user := currentUser(r)
 	var raw []byte
-	err := s.db.QueryRow(r.Context(), `SELECT i.document FROM invoices i JOIN orders o ON o.id=i.order_id WHERE o.order_number=$1 AND (o.user_id=$2 OR $3)`, r.PathValue("number"), user.ID, user.Role == "admin").Scan(&raw)
+	err := s.db.QueryRow(r.Context(), query, r.PathValue("number"), user.ID, user.Role == "admin").Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -219,8 +302,8 @@ func (s *Server) invoicePage(w http.ResponseWriter, r *http.Request) {
 		err = json.Unmarshal(raw, &doc)
 	}
 	if err != nil {
-		http.Error(w, "Unable to load invoice", http.StatusInternalServerError)
+		http.Error(w, "Unable to load the document", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "invoice.html", pageData{Title: "Invoice " + doc.Number, User: user, Data: doc})
+	s.render(w, "invoice.html", pageData{Title: title + " " + doc.Number, User: user, Data: doc})
 }

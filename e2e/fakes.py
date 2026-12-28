@@ -26,6 +26,9 @@ class Provider(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/test/mail":
             return self.reply(mail)
+        if self.path.endswith("/payments"):
+            order = self.path.split("/")[3]
+            return self.reply({"items": [p for p in payments.values() if p["order_id"] == order]})
         self.reply(payments.get(self.path.rsplit("/", 1)[1], {}))
 
     def do_POST(self):

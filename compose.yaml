@@ -49,7 +49,7 @@ services:
       STORE_NAME: ${STORE_NAME:-Paperless}
       STORE_TAGLINE: ${STORE_TAGLINE:-Diaries, 3D pouches and kits, personalised with your child’s name.}
       STORE_DESCRIPTION: ${STORE_DESCRIPTION:-Pouches, diaries and stationery kits for children.}
-      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-support@paperly.example}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-support@paperless.example}
       SUPPORT_HOURS: ${SUPPORT_HOURS:-Mon–Sat, 9:00–18:00 IST}
       BUSINESS_NAME: ${BUSINESS_NAME:-Paperless Demo Store}
       BUSINESS_ADDRESS: ${BUSINESS_ADDRESS:-Replace with the client’s registered business address before launch.}

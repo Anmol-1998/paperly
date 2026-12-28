@@ -84,4 +84,5 @@ def main():
     print("business flow passed")
 
 
-main()
+if __name__ == "__main__":
+    main()

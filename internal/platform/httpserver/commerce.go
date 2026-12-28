@@ -29,6 +29,8 @@ type CartView struct {
 	Items                     []CartItem
 	Subtotal, Shipping, Total int64
 	Count                     int
+	Coupon, CouponProblem     string
+	Discount                  int64
 }
 type OrderSummary struct {
 	Number, Status, PaymentStatus string
@@ -41,7 +43,9 @@ type OrderView struct {
 	PaymentMethod, CODRequest, Tracking          string
 	Items                                        []CartItem
 	State                                        orderState
-	Paying, HasInvoice                           bool
+	Paying, HasInvoice, HasCreditNote            bool
+	Coupon                                       string
+	Discount                                     int64
 	Company, PONumber                            string
 }
 
@@ -86,10 +90,20 @@ func (s *Server) loadCart(r *http.Request, userID int64) (CartView, error) {
 	return v, rows.Err()
 }
 func (s *Server) cartPage(w http.ResponseWriter, r *http.Request) {
-	v, err := s.loadCart(r, currentUser(r).ID)
-	if err != nil {
-		http.Error(w, "Unable to load cart", 500)
-		return
+	var v CartView
+	if u := currentUser(r); u != nil {
+		var err error
+		if v, err = s.loadCart(r, u.ID); err == nil {
+			err = s.addCoupon(r.Context(), &v, u)
+		}
+		if err != nil {
+			s.logger.Error("load cart", "error", err)
+			http.Error(w, "Unable to load cart", 500)
+			return
+		}
+	}
+	if r.URL.Query().Get("coupon") != "" {
+		v.Coupon, v.CouponProblem = "", "This coupon code is not valid."
 	}
 	s.render(w, "cart.html", pageData{Title: "Your cart — " + s.cfg().Name, User: currentUser(r), Data: v})
 }
@@ -182,10 +196,18 @@ func (s *Server) checkoutPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/cart", http.StatusSeeOther)
 		return
 	}
-	name, phone, address, state := currentUser(r).FullName, "", "", ""
+	if err := s.addCoupon(r.Context(), &v, currentUser(r)); err != nil {
+		s.logger.Error("load coupon", "error", err)
+		http.Error(w, "Unable to load checkout", http.StatusInternalServerError)
+		return
+	}
+	name, phone, address, state, email := currentUser(r).FullName, "", "", "", ""
+	if currentUser(r).Guest {
+		name = ""
+	}
 	// Delivery details from the last order save typing. No earlier order is fine.
-	_ = s.db.QueryRow(r.Context(), `SELECT shipping_name,shipping_phone,shipping_address,shipping_state FROM orders WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`, currentUser(r).ID).Scan(&name, &phone, &address, &state)
-	data := map[string]any{"Cart": v, "IdempotencyKey": randomHex(16), "Name": name, "Phone": phone, "Address": address, "State": state, "Changed": r.URL.Query().Get("changed") != ""}
+	_ = s.db.QueryRow(r.Context(), `SELECT shipping_name,shipping_phone,shipping_address,shipping_state,contact_email FROM orders WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`, currentUser(r).ID).Scan(&name, &phone, &address, &state, &email)
+	data := map[string]any{"Cart": v, "IdempotencyKey": randomHex(16), "Name": name, "Phone": phone, "Address": address, "State": state, "Email": email, "Changed": r.URL.Query().Get("changed")}
 	s.render(w, "checkout.html", pageData{Title: "Checkout — " + s.cfg().Name, User: currentUser(r), Data: data})
 }
 func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +220,14 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	if problem != "" {
 		http.Error(w, problem, http.StatusBadRequest)
 		return
+	}
+	var email, guestKey string
+	if u.Guest {
+		email, guestKey = strings.ToLower(strings.TrimSpace(r.FormValue("email"))), randomHex(16)
+		if !validEmail(email) || guestKey == "" {
+			http.Error(w, "Enter a valid email address", http.StatusBadRequest)
+			return
+		}
 	}
 	poNumber := strings.TrimSpace(r.FormValue("po_number"))
 	if !u.Business {
@@ -222,9 +252,14 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var orderID int64
 		var err error
-		orderID, number, err = s.placeOrder(ctx, tx, orderRequest{CartUserID: u.ID, CustomerID: u.ID, CompanyID: u.CompanyID, Business: u.Business, Name: name, Phone: phone, Address: address, State: state, Key: key, PONumber: poNumber, ExpectedTotal: r.FormValue("expected_total")})
+		orderID, number, err = s.placeOrder(ctx, tx, orderRequest{CartUserID: u.ID, CustomerID: u.ID, CompanyID: u.CompanyID, Business: u.Business, Name: name, Phone: phone, Address: address, State: state, Key: key, PONumber: poNumber, ExpectedTotal: r.FormValue("expected_total"), Coupon: true, ContactEmail: email, GuestKey: guestKey})
 		if err != nil {
 			return err
+		}
+		if u.Guest {
+			if _, err := tx.Exec(ctx, `UPDATE users SET full_name=$2,updated_at=now() WHERE id=$1`, u.ID, name); err != nil {
+				return err
+			}
 		}
 		return s.emailOrder(ctx, tx, orderID, "order.placed")
 	})
@@ -234,6 +269,12 @@ func (s *Server) checkout(w http.ResponseWriter, r *http.Request) {
 	case (isDuplicate(err) || isCartProblem(err)) && existing():
 		// A second tap with the same key: the first one made the order and emptied
 		// the cart. The unique constraint is what guarantees a single order.
+	case errors.Is(err, errCouponGone):
+		// It ran out, or this customer used it before. Show the price without it.
+		if _, err := s.db.Exec(ctx, `UPDATE carts SET coupon_code='' WHERE user_id=$1`, u.ID); err != nil {
+			s.logger.Error("remove coupon", "error", err)
+		}
+		http.Redirect(w, r, "/checkout?changed=coupon", http.StatusSeeOther)
 	case errors.Is(err, errCartChanged):
 		http.Redirect(w, r, "/checkout?changed=1", http.StatusSeeOther)
 	case errors.Is(err, errCartEmpty):
@@ -269,7 +310,7 @@ func (s *Server) ordersPage(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 	var o OrderView
-	err := s.db.QueryRow(r.Context(), `SELECT order_number,status,payment_status,total_minor,created_at,shipping_name,shipping_phone,shipping_address,payment_method,cod_request,courier_tracking,company_name,po_number,EXISTS(SELECT 1 FROM invoices i WHERE i.order_id=orders.id) FROM orders WHERE order_number=$1 AND user_id=$2`, r.PathValue("number"), currentUser(r).ID).Scan(&o.Number, &o.Status, &o.PaymentStatus, &o.Total, &o.CreatedAt, &o.ShippingName, &o.ShippingPhone, &o.ShippingAddress, &o.PaymentMethod, &o.CODRequest, &o.Tracking, &o.Company, &o.PONumber, &o.HasInvoice)
+	err := s.db.QueryRow(r.Context(), `SELECT order_number,status,payment_status,total_minor,created_at,shipping_name,shipping_phone,shipping_address,payment_method,cod_request,courier_tracking,company_name,po_number,EXISTS(SELECT 1 FROM invoices i WHERE i.order_id=orders.id),EXISTS(SELECT 1 FROM credit_notes i WHERE i.order_id=orders.id),coupon_code,discount_minor FROM orders WHERE order_number=$1 AND user_id=$2`, r.PathValue("number"), currentUser(r).ID).Scan(&o.Number, &o.Status, &o.PaymentStatus, &o.Total, &o.CreatedAt, &o.ShippingName, &o.ShippingPhone, &o.ShippingAddress, &o.PaymentMethod, &o.CODRequest, &o.Tracking, &o.Company, &o.PONumber, &o.HasInvoice, &o.HasCreditNote, &o.Coupon, &o.Discount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -278,7 +319,7 @@ func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to load order", 500)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), `SELECT sku_id,product_name,variant_name,unit_price_minor,quantity,line_total_minor,print_name FROM order_items WHERE order_id=(SELECT id FROM orders WHERE order_number=$1) ORDER BY id`, o.Number)
+	rows, err := s.db.Query(r.Context(), `SELECT oi.sku_id,oi.product_name,oi.variant_name,oi.unit_price_minor,oi.quantity,oi.line_total_minor,oi.print_name,CASE WHEN p.status='published' THEN p.slug ELSE '' END FROM order_items oi JOIN skus k ON k.id=oi.sku_id JOIN products p ON p.id=k.product_id WHERE oi.order_id=(SELECT id FROM orders WHERE order_number=$1) ORDER BY oi.id`, o.Number)
 	if err != nil {
 		http.Error(w, "Unable to load order items", http.StatusInternalServerError)
 		return
@@ -286,7 +327,7 @@ func (s *Server) orderDetail(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var x CartItem
-		if err := rows.Scan(&x.SKUID, &x.Product, &x.Variant, &x.UnitPrice, &x.Quantity, &x.LineTotal, &x.PrintName); err != nil {
+		if err := rows.Scan(&x.SKUID, &x.Product, &x.Variant, &x.UnitPrice, &x.Quantity, &x.LineTotal, &x.PrintName, &x.Slug); err != nil {
 			http.Error(w, "Unable to load order items", http.StatusInternalServerError)
 			return
 		}

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net/http"
-	"net/mail"
 	"strings"
 	"time"
 
@@ -20,7 +19,7 @@ type pageData struct {
 }
 
 func (s *Server) registerPage(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) != nil {
+	if u := currentUser(r); u != nil && !u.Guest {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -56,6 +55,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to create account", http.StatusInternalServerError)
 		return
 	}
+	if err := s.bringGuest(r, userID); err != nil {
+		s.logger.Error("move guest cart", "error", err)
+		http.Error(w, "Your account is ready, but your cart could not be moved. Please sign in.", http.StatusInternalServerError)
+		return
+	}
 	if err := s.createSession(w, r, userID); err != nil {
 		s.logger.Error("create session", "error", err)
 		http.Error(w, "Unable to sign in", 500)
@@ -66,7 +70,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r) != nil {
+	if u := currentUser(r); u != nil && !u.Guest {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -92,11 +96,24 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.render(w, "auth.html", pageData{Title: "Welcome back — " + s.cfg().Name, Error: "Email or password is incorrect.", Data: map[string]any{"Mode": "login", "Email": email, "Next": safeNext(r.FormValue("next"))}})
 		return
 	}
+	if err := s.bringGuest(r, id); err != nil {
+		s.logger.Error("move guest cart", "error", err)
+		http.Error(w, "Unable to sign in", http.StatusInternalServerError)
+		return
+	}
 	if err := s.createSession(w, r, id); err != nil {
 		http.Error(w, "Unable to sign in", 500)
 		return
 	}
 	http.Redirect(w, r, safeNext(r.FormValue("next")), http.StatusSeeOther)
+}
+
+// bringGuest keeps what someone did as a guest when they get a real account.
+func (s *Server) bringGuest(r *http.Request, accountID int64) error {
+	if u := currentUser(r); u != nil && u.Guest {
+		return s.joinGuest(r.Context(), u.ID, accountID)
+	}
+	return nil
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request, userID int64) error {
@@ -127,8 +144,7 @@ func validateRegistration(name, email, password string) string {
 	if len(name) < 2 || len(name) > 100 {
 		return "Enter your full name (2–100 characters)."
 	}
-	parsed, err := mail.ParseAddress(email)
-	if err != nil || parsed.Address != email || len(email) > 254 {
+	if !validEmail(email) {
 		return "Enter a valid email address."
 	}
 	if len(password) < 12 {

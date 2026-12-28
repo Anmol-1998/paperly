@@ -52,7 +52,7 @@ func (s *Server) payPage(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		if _, err := tx.Exec(ctx, `UPDATE orders SET provider_order_id=$2,updated_at=now() WHERE id=$1`, order.ID, providerOrder); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE orders SET provider_order_id=$2,payment_checked_at=now(),updated_at=now() WHERE id=$1`, order.ID, providerOrder); err != nil {
 			fail(err)
 			return
 		}
@@ -191,15 +191,77 @@ func (s *Server) recordFailedPayment(ctx context.Context, payment razorpayPaymen
 	return &id, err
 }
 
+// CheckPayments asks the provider about orders that still look unpaid, in case a
+// payment was made and the message about it never arrived. An order is asked about
+// every five minutes at first and less often as it gets older, up to every six
+// hours. It returns how many orders turned out to be paid.
+func (s *Server) CheckPayments(ctx context.Context) (int, error) {
+	if !s.payments.enabled() {
+		return 0, nil
+	}
+	hold := s.cfg().UnpaidHold.Seconds()
+	// An order whose time to pay has run out gets one last check, because it is
+	// about to be cancelled.
+	rows, err := s.db.Query(ctx, `SELECT id,provider_order_id FROM orders WHERE provider_order_id IS NOT NULL AND payment_status IN ('pending','failed') AND created_at>now()-make_interval(secs=>$1)-interval '10 days' AND (payment_checked_at IS NULL OR payment_checked_at<now()-greatest(interval '5 minutes',least(interval '6 hours',(now()-created_at)/8)) OR (status='placed' AND created_at<now()-make_interval(secs=>$1) AND payment_checked_at<created_at+make_interval(secs=>$1))) ORDER BY payment_checked_at NULLS FIRST LIMIT 100`, hold)
+	if err != nil {
+		return 0, err
+	}
+	type open struct {
+		ID            int64
+		ProviderOrder string
+	}
+	orders, err := pgx.CollectRows(rows, pgx.RowToStructByPos[open])
+	if err != nil {
+		return 0, err
+	}
+	paid := 0
+	for _, o := range orders {
+		attempts, err := s.payments.orderPayments(ctx, o.ProviderOrder)
+		var refused providerError
+		if errors.As(err, &refused) && (refused.Status == http.StatusBadRequest || refused.Status == http.StatusNotFound) {
+			// The provider does not know this order, for example after a change of
+			// keys. Asking again later must not hold up the others.
+			s.logger.Warn("payment check refused", "order_id", o.ID, "error", err)
+		} else if err != nil {
+			// The provider cannot be reached, so nothing is marked as checked.
+			return paid, err
+		}
+		for _, payment := range attempts {
+			if payment.Status != "captured" || payment.OrderID != o.ProviderOrder {
+				continue
+			}
+			if _, err := s.recordPayment(ctx, payment); err != nil {
+				return paid, err
+			}
+			paid++
+		}
+		if _, err := s.db.Exec(ctx, `UPDATE orders SET payment_checked_at=now() WHERE id=$1`, o.ID); err != nil {
+			return paid, err
+		}
+	}
+	return paid, nil
+}
+
 // recordRefund covers refunds made in the provider's own dashboard. Refunds made
 // here are already recorded by the time the event arrives.
 func (s *Server) recordRefund(ctx context.Context, refund razorpayRefund) (*int64, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
 	var id int64
-	err := s.db.QueryRow(ctx, `WITH changed AS (UPDATE orders SET payment_status='refunded',provider_refund_id=$2,updated_at=now() WHERE provider_payment_id=$1 AND payment_status='paid' AND total_minor=$3 RETURNING id), noted AS (INSERT INTO audit_events(action,entity_type,entity_id) SELECT 'order.refunded_online','order',id FROM changed) SELECT id FROM changed`, refund.PaymentID, refund.ID, refund.Amount).Scan(&id)
+	err = tx.QueryRow(ctx, `WITH changed AS (UPDATE orders SET payment_status='refunded',provider_refund_id=$2,updated_at=now() WHERE provider_payment_id=$1 AND payment_status='paid' AND total_minor=$3 RETURNING id), noted AS (INSERT INTO audit_events(action,entity_type,entity_id) SELECT 'order.refunded_online','order',id FROM changed) SELECT id FROM changed`, refund.PaymentID, refund.ID, refund.Amount).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	return &id, err
+	if err == nil {
+		err = s.issueCreditNote(ctx, tx, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, tx.Commit(ctx)
 }
 
 // adminRefundOnline returns the full amount through the provider and closes the
@@ -247,6 +309,9 @@ func (s *Server) adminRefundOnline(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `INSERT INTO audit_events(actor_user_id,action,entity_type,entity_id) VALUES($1,'order.refunded_online','order',$2)`, currentUser(r).ID, order.ID)
+	}
+	if err == nil {
+		err = s.issueCreditNote(ctx, tx, order.ID)
 	}
 	if err == nil {
 		err = s.emailOrder(ctx, tx, order.ID, "order.refunded_online")

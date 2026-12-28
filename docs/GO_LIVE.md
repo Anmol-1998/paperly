@@ -26,7 +26,7 @@ The app refuses to start in production without payment keys and secure cookies, 
 
 ## 4. Try it in test mode
 
-Place an order and pay with a Razorpay test card. Check that it turns to paid, pack it, send it, open the invoice, and refund it. Then ask for cash on delivery on another order, approve it, and record the cash. Check that each email arrives.
+Place an order and pay with a Razorpay test card. Check that it turns to paid, pack it, send it, open the invoice, and refund it. A credit note appears next to the invoice. Then ask for cash on delivery on another order, approve it, and record the cash. Check that each email arrives.
 
 ## 5. Go live
 
@@ -37,7 +37,10 @@ Swap in the live Razorpay keys, add the same webhook in live mode, and start aga
 - For someone who calls or comes to the shop, use Admin, Orders, New order for a customer.
 - Deleting a product or option that was ever ordered hides it instead, so past orders stay correct. Orders are cancelled, never deleted.
 - The Admin overview lists what needs you: cash on delivery requests, orders to pack, cash to record and refunds due.
-- Unpaid orders are cancelled after the time set under Shop look, and their stock goes back on sale.
+- Unpaid orders are cancelled after the time set under Shop look, and their stock goes back on sale. If a payment was started, Razorpay is asked first, so an order that was paid is not cancelled by mistake.
+- New reviews wait under Admin, Reviews until you choose Show or Hide.
+- Coupons are under Admin, Coupons. Turn one off to end it early.
+- A refunded or returned order that had a tax invoice gets a credit note by itself. Have your accountant check the first one, and give them the month's invoices and credit notes for your GST return. Report a credit note by 30 November after the financial year of the sale, or before the yearly return is filed if that is earlier. This rule has changed before, so confirm it with them.
 
 ## Backups
 
@@ -70,4 +73,4 @@ docker compose -f deploy/compose.yaml --env-file deploy/.env up -d --build
 
 ## Not included
 
-Credit notes for refunded tax invoices, courier booking, quotes, buying on credit, several buyers per business, coupons, reviews, guest checkout and staff roles with fewer rights.
+Courier booking (it needs an account with a courier company; type the tracking number for now), refunds of part of an order, quotes, buying on credit, several buyers per business and staff roles with fewer rights.

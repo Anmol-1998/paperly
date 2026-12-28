@@ -41,6 +41,7 @@ type ProductView struct {
 	Description    string
 	Personalisable bool
 	SKUs           []SKUView
+	Reviews        ProductReviews
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +163,11 @@ func (s *Server) productDetail(w http.ResponseWriter, r *http.Request) {
 		p.Available += v.Available
 	}
 	if err := rows.Err(); err != nil {
+		http.Error(w, "Unable to load product", http.StatusInternalServerError)
+		return
+	}
+	if p.Reviews, err = s.productReviews(r.Context(), p.ID, currentUser(r)); err != nil {
+		s.logger.Error("load reviews", "error", err)
 		http.Error(w, "Unable to load product", http.StatusInternalServerError)
 		return
 	}

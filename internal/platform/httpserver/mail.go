@@ -128,9 +128,9 @@ func (s *Server) emailOrder(ctx context.Context, tx pgx.Tx, orderID int64, event
 	if !s.mailer.enabled() || (!ok && event != "order.cod_requested") {
 		return nil
 	}
-	var to, name, number, tracking string
+	var to, name, number, tracking, guestKey string
 	var total int64
-	if err := tx.QueryRow(ctx, `SELECT u.email::text,o.shipping_name,o.order_number,o.total_minor,o.courier_tracking FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1`, orderID).Scan(&to, &name, &number, &total, &tracking); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(NULLIF(o.contact_email,''),u.email::text),o.shipping_name,o.order_number,o.total_minor,o.courier_tracking,o.guest_key FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1`, orderID).Scan(&to, &name, &number, &total, &tracking, &guestKey); err != nil {
 		return err
 	}
 	if to == counterEmail {
@@ -144,7 +144,12 @@ func (s *Server) emailOrder(ctx context.Context, tx pgx.Tx, orderID int64, event
 	if event == "order.shipped" && tracking != "" {
 		body += "\n\nTracking: " + tracking
 	}
-	return s.queueEmail(ctx, tx, to, text[0]+": "+number, body+"\n\nSee your order: "+c.StoreURL+"/orders/"+number)
+	link := c.StoreURL + "/orders/" + number
+	if guestKey != "" {
+		// A guest cannot sign in, so the link itself opens the order.
+		link += "/open?key=" + guestKey
+	}
+	return s.queueEmail(ctx, tx, to, text[0]+": "+number, body+"\n\nSee your order: "+link)
 }
 
 // SendQueuedEmails sends every message that is due. Several copies of the app

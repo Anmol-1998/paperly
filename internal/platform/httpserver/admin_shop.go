@@ -158,7 +158,7 @@ type customerRow struct {
 
 func (s *Server) adminCustomers(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	rows, err := s.db.Query(r.Context(), `SELECT u.full_name,u.email::text,u.created_at,count(o.id)::int,COALESCE(sum(o.total_minor) FILTER (WHERE o.payment_status='paid'),0)::bigint FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.role='customer' AND ($1='' OR strpos(lower(u.full_name),lower($1))>0 OR strpos(lower(u.email::text),lower($1))>0) GROUP BY u.id ORDER BY u.created_at DESC LIMIT 200`, q)
+	rows, err := s.db.Query(r.Context(), `SELECT u.full_name,CASE WHEN u.is_guest THEN max(o.contact_email)||' (guest)' ELSE u.email::text END,u.created_at,count(o.id)::int,COALESCE(sum(o.total_minor) FILTER (WHERE o.payment_status='paid'),0)::bigint FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.role='customer' AND ($1='' OR strpos(lower(u.full_name),lower($1))>0 OR strpos(lower(u.email::text||' '||COALESCE(o.contact_email,'')),lower($1))>0) GROUP BY u.id HAVING NOT u.is_guest OR count(o.id)>0 ORDER BY u.created_at DESC LIMIT 200`, q)
 	var customers []customerRow
 	if err == nil {
 		customers, err = pgx.CollectRows(rows, pgx.RowToStructByPos[customerRow])

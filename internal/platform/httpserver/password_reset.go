@@ -33,7 +33,7 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 	token := randomHex(32)
 	hash := sha256.Sum256([]byte(token))
 	var userID int64
-	err := s.db.QueryRow(r.Context(), `SELECT id FROM users WHERE email=$1 AND is_active AND (SELECT count(*) FROM password_resets WHERE user_id=users.id AND created_at>now()-interval '1 hour')<3`, email).Scan(&userID)
+	err := s.db.QueryRow(r.Context(), `SELECT id FROM users WHERE email=$1 AND is_active AND NOT is_guest AND (SELECT count(*) FROM password_resets WHERE user_id=users.id AND created_at>now()-interval '1 hour')<3`, email).Scan(&userID)
 	if err == nil && token != "" {
 		if _, err = s.db.Exec(r.Context(), `INSERT INTO password_resets(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')`, hash[:], userID); err == nil {
 			err = s.queueEmail(r.Context(), s.db, email, "Reset your password", "Use this link within one hour to choose a new password:\n\n"+s.cfg().StoreURL+"/reset-password?token="+token+"\n\nIf you did not ask for this, you can ignore this email.")

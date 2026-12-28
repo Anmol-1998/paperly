@@ -15,6 +15,7 @@ import (
 type AdminStats struct {
 	Products, Published, Orders, Customers, LowStock       int
 	Asking, ToPack, ToSend, CashDue, RefundDue, Businesses int
+	Reviews                                                int
 	Received                                               int64
 }
 type AdminOrder struct {
@@ -31,7 +32,9 @@ type AdminOrderView struct {
 	State                                        orderState
 	History                                      []OrderEvent
 	Company, PONumber, ShippingState             string
-	HasInvoice                                   bool
+	HasInvoice, HasCreditNote                    bool
+	Coupon                                       string
+	Discount                                     int64
 }
 type AdminProduct struct {
 	ID                                   int64
@@ -62,7 +65,7 @@ var skuPattern = regexp.MustCompile(`^[A-Z0-9]+(?:-[A-Z0-9]+)*$`)
 
 func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	var x AdminStats
-	if err := s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM products),(SELECT count(*) FROM products WHERE status='published'),(SELECT count(*) FROM orders),(SELECT count(*) FROM users WHERE role='customer'),(SELECT count(*) FROM inventory_stock WHERE on_hand-reserved<=5),(SELECT count(*) FROM orders WHERE status='placed' AND cod_request='requested'),(SELECT count(*) FROM orders WHERE status='placed' AND (payment_status='paid' OR (payment_method='cod' AND payment_status<>'refunded'))),(SELECT count(*) FROM orders WHERE status='processing'),(SELECT count(*) FROM orders WHERE payment_method='cod' AND payment_status='pending' AND status IN ('shipped','delivered')),(SELECT count(*) FROM orders WHERE status IN ('cancelled','returned') AND payment_status='paid'),(SELECT count(*) FROM companies WHERE status='waiting'),(SELECT COALESCE(sum(total_minor),0) FROM orders WHERE payment_status='paid' AND created_at>now()-interval '30 days')::bigint`).Scan(&x.Products, &x.Published, &x.Orders, &x.Customers, &x.LowStock, &x.Asking, &x.ToPack, &x.ToSend, &x.CashDue, &x.RefundDue, &x.Businesses, &x.Received); err != nil {
+	if err := s.db.QueryRow(r.Context(), `SELECT (SELECT count(*) FROM products),(SELECT count(*) FROM products WHERE status='published'),(SELECT count(*) FROM orders),(SELECT count(*) FROM users WHERE role='customer' AND NOT is_guest),(SELECT count(*) FROM inventory_stock WHERE on_hand-reserved<=5),(SELECT count(*) FROM orders WHERE status='placed' AND cod_request='requested'),(SELECT count(*) FROM orders WHERE status='placed' AND (payment_status='paid' OR (payment_method='cod' AND payment_status<>'refunded'))),(SELECT count(*) FROM orders WHERE status='processing'),(SELECT count(*) FROM orders WHERE payment_method='cod' AND payment_status='pending' AND status IN ('shipped','delivered')),(SELECT count(*) FROM orders WHERE status IN ('cancelled','returned') AND payment_status='paid'),(SELECT count(*) FROM companies WHERE status='waiting'),(SELECT count(*) FROM reviews WHERE status='waiting'),(SELECT COALESCE(sum(total_minor),0) FROM orders WHERE payment_status='paid' AND created_at>now()-interval '30 days')::bigint`).Scan(&x.Products, &x.Published, &x.Orders, &x.Customers, &x.LowStock, &x.Asking, &x.ToPack, &x.ToSend, &x.CashDue, &x.RefundDue, &x.Businesses, &x.Reviews, &x.Received); err != nil {
 		s.logger.Error("admin dashboard query", "error", err)
 		http.Error(w, "Unable to load dashboard", 500)
 		return
@@ -73,7 +76,7 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1 OR ($1='cod' AND o.status='placed' AND o.cod_request='requested') OR ($1='refund-due' AND o.status IN ('cancelled','returned') AND o.payment_status='paid')) AND ($2='' OR strpos(lower(o.order_number||' '||o.shipping_name||' '||u.full_name||' '||u.email::text||' '||o.shipping_phone),lower($2))>0) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status, q)
+	rows, err := s.db.Query(r.Context(), `SELECT o.order_number,u.full_name,COALESCE(NULLIF(o.contact_email,''),u.email::text),o.status,o.payment_status,o.total_minor,o.created_at,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE ($1='' OR o.status=$1 OR ($1='cod' AND o.status='placed' AND o.cod_request='requested') OR ($1='refund-due' AND o.status IN ('cancelled','returned') AND o.payment_status='paid')) AND ($2='' OR strpos(lower(o.order_number||' '||o.shipping_name||' '||u.full_name||' '||COALESCE(NULLIF(o.contact_email,''),u.email::text)||' '||o.shipping_phone),lower($2))>0) GROUP BY o.id,u.full_name,u.email ORDER BY o.created_at DESC LIMIT 100`, status, q)
 	if err != nil {
 		http.Error(w, "Unable to load orders", 500)
 		return
@@ -97,7 +100,7 @@ func (s *Server) adminOrders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminOrderDetail(w http.ResponseWriter, r *http.Request) {
 	var order AdminOrderView
-	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,u.email::text,o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,o.payment_method,o.cod_request,o.courier_tracking,o.company_name,o.po_number,o.shipping_state,EXISTS(SELECT 1 FROM invoices i WHERE i.order_id=o.id),count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.PaymentMethod, &order.CODRequest, &order.Tracking, &order.Company, &order.PONumber, &order.ShippingState, &order.HasInvoice, &order.ItemCount)
+	err := s.db.QueryRow(r.Context(), `SELECT o.order_number,u.full_name,COALESCE(NULLIF(o.contact_email,''),u.email::text),o.status,o.payment_status,o.total_minor,o.created_at,o.shipping_name,o.shipping_phone,o.shipping_address,o.payment_method,o.cod_request,o.courier_tracking,o.company_name,o.po_number,o.shipping_state,EXISTS(SELECT 1 FROM invoices i WHERE i.order_id=o.id),EXISTS(SELECT 1 FROM credit_notes i WHERE i.order_id=o.id),o.coupon_code,o.discount_minor,count(oi.id)::int FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.order_number=$1 GROUP BY o.id,u.full_name,u.email`, r.PathValue("number")).Scan(&order.Number, &order.CustomerName, &order.CustomerEmail, &order.Status, &order.PaymentStatus, &order.Total, &order.CreatedAt, &order.ShippingName, &order.ShippingPhone, &order.ShippingAddress, &order.PaymentMethod, &order.CODRequest, &order.Tracking, &order.Company, &order.PONumber, &order.ShippingState, &order.HasInvoice, &order.HasCreditNote, &order.Coupon, &order.Discount, &order.ItemCount)
 	if err == pgx.ErrNoRows {
 		http.NotFound(w, r)
 		return

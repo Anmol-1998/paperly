@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"strings"
 	"unicode/utf8"
@@ -259,7 +258,7 @@ func (s *Server) adminOrderCreate(w http.ResponseWriter, r *http.Request) {
 	ctx, admin := r.Context(), currentUser(r)
 	payment, key := r.FormValue("payment"), r.FormValue("idempotency_key")
 	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
-	if parsed, err := mail.ParseAddress(email); email != "" && (err != nil || parsed.Address != email || len(email) > 254 || strings.HasSuffix(email, ".invalid")) {
+	if email != "" && !validEmail(email) {
 		s.renderNewOrder(w, r, "That email address does not look right.")
 		return
 	}

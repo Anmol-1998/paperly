@@ -1,25 +1,10 @@
 """Password reset and order emails, with a stand-in mail server."""
-import json
-import os
 import re
-import time
-import urllib.request
 import uuid
 
 from playwright.sync_api import sync_playwright
 
-from common import ADMIN, BASE, create_product, expect, new_page, place_order, press, register, sign_in
-
-FAKE = os.environ["RAZORPAY_API_URL"]
-
-
-def wait_for_mail(to, subject):
-    for _ in range(60):
-        for message in json.loads(urllib.request.urlopen(f"{FAKE}/test/mail").read()):
-            if to in message["to"] and subject in message["subject"]:
-                return message["body"]
-        time.sleep(0.2)
-    raise AssertionError(f"no email {subject!r}")
+from common import ADMIN, BASE, create_product, expect, new_page, place_order, press, register, sign_in, wait_for_mail
 
 
 def main():

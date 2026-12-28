@@ -130,6 +130,10 @@ func (s *Server) applyOrderAction(w http.ResponseWriter, r *http.Request, action
 		if err := restockOrder(ctx, tx, order.ID); err != nil {
 			return fail(err)
 		}
+		// The goods are back, so any tax invoice is taken back too.
+		if err := s.issueCreditNote(ctx, tx, order.ID); err != nil {
+			return fail(err)
+		}
 	}
 	// action.update is a constant. User input is only ever passed in action.args.
 	if _, err := tx.Exec(ctx, `UPDATE orders SET `+action.update+`,updated_at=now() WHERE id=$1`, append([]any{order.ID}, action.args...)...); err != nil {
@@ -196,7 +200,9 @@ func moveOrderStock(ctx context.Context, tx pgx.Tx, orderID int64, change, guard
 }
 
 // ExpireUnpaidOrders cancels online orders that are still unpaid after the hold
-// time and puts their stock back on sale. It returns how many were cancelled.
+// time and puts their stock back on sale. It returns how many were cancelled. An
+// order whose payment was started waits until the provider has been asked about it
+// after the hold time, or for one more day if the provider cannot be reached.
 func (s *Server) ExpireUnpaidOrders(ctx context.Context) (int, error) {
 	count := 0
 	for {
@@ -215,7 +221,7 @@ func (s *Server) expireOneOrder(ctx context.Context) (bool, error) {
 	}
 	defer tx.Rollback(ctx)
 	var id int64
-	err = tx.QueryRow(ctx, `SELECT id FROM orders WHERE status='placed' AND payment_status IN ('pending','failed') AND payment_method='online' AND created_at<now()-make_interval(secs=>$1) ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, s.cfg().UnpaidHold.Seconds()).Scan(&id)
+	err = tx.QueryRow(ctx, `SELECT id FROM orders WHERE status='placed' AND payment_status IN ('pending','failed') AND payment_method='online' AND created_at<now()-make_interval(secs=>$1) AND (provider_order_id IS NULL OR payment_checked_at>=created_at+make_interval(secs=>$1) OR created_at<now()-make_interval(secs=>$1)-interval '1 day') ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`, s.cfg().UnpaidHold.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -246,6 +252,14 @@ func (s *Server) RunBackgroundJobs(ctx context.Context) {
 		// Another running copy of the app may have saved new settings.
 		if err := s.ReloadSettings(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Error("reload shop settings", "error", err)
+		}
+		if err := s.RemoveOldGuests(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("remove old guests", "error", err)
+		}
+		if n, err := s.CheckPayments(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("check payments", "error", err)
+		} else if n > 0 {
+			s.logger.Info("found payments that were not reported", "count", n)
 		}
 		if n, err := s.ExpireUnpaidOrders(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Error("expire unpaid orders", "error", err)

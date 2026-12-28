@@ -116,7 +116,7 @@ func load(validateRuntime bool) (Config, error) {
 		StoreName:         envOrDefault("STORE_NAME", "Paperless"),
 		StoreTagline:      envOrDefault("STORE_TAGLINE", "Diaries, 3D pouches and kits, personalised with your child’s name."),
 		StoreDescription:  envOrDefault("STORE_DESCRIPTION", "Pouches, diaries and stationery kits for children."),
-		SupportEmail:      envOrDefault("SUPPORT_EMAIL", "support@paperly.example"),
+		SupportEmail:      envOrDefault("SUPPORT_EMAIL", "support@paperless.example"),
 		SupportHours:      envOrDefault("SUPPORT_HOURS", "Mon–Sat, 9:00–18:00 IST"),
 		BusinessName:      envOrDefault("BUSINESS_NAME", "Paperless Demo Store"),
 		BusinessAddress:   envOrDefault("BUSINESS_ADDRESS", "Replace with the client’s registered business address before launch."),

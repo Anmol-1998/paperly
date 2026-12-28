@@ -78,7 +78,7 @@ func DefaultSiteConfig() SiteConfig {
 		Name:              "Paperless",
 		Tagline:           "Diaries, 3D pouches and kits, personalised with your child’s name.",
 		Description:       "Pouches, diaries and stationery kits for children.",
-		SupportEmail:      "support@paperly.example",
+		SupportEmail:      "support@paperless.example",
 		SupportHours:      "Mon–Sat, 9:00–18:00 IST",
 		BusinessName:      "Paperless Demo Store",
 		BusinessAddress:   "Replace with the client’s registered business address before launch.",
@@ -101,6 +101,7 @@ type User struct {
 	Email, FullName, Role, CSRFToken string
 	CompanyID                        *int64
 	Business                         bool // An approved business account.
+	Guest                            bool // Shopping without an account.
 }
 type contextKey string
 
@@ -163,6 +164,7 @@ func loadTemplates(pattern string) *template.Template {
 		"initials":    initials,
 		"firstLetter": firstLetter,
 		"split":       strings.Split,
+		"stars":       stars,
 	}
 	return template.Must(template.New("").Funcs(funcs).ParseGlob(pattern))
 }
@@ -202,8 +204,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /reset-password", s.resetPasswordPage)
 	mux.HandleFunc("POST /reset-password", s.resetPassword)
 	mux.HandleFunc("POST /logout", s.requireUser(s.verifyCSRF(s.logout)))
-	mux.HandleFunc("GET /cart", s.requireUser(s.cartPage))
-	mux.HandleFunc("POST /cart/items", s.requireUser(s.verifyCSRF(s.addCartItem)))
+	mux.HandleFunc("GET /cart", s.cartPage)
+	mux.HandleFunc("POST /cart/items", s.allowGuest(s.addCartItem))
+	mux.HandleFunc("POST /cart/coupon", s.requireUser(s.verifyCSRF(s.cartCoupon)))
+	mux.HandleFunc("POST /products/{slug}/review", s.requireUser(s.verifyCSRF(s.reviewSend)))
+	mux.HandleFunc("GET /orders/{number}/open", s.openGuestOrder)
 	mux.HandleFunc("POST /cart/items/{skuID}", s.requireUser(s.verifyCSRF(s.updateCartItem)))
 	mux.HandleFunc("GET /checkout", s.requireUser(s.checkoutPage))
 	mux.HandleFunc("POST /checkout", s.requireUser(s.verifyCSRF(s.checkout)))
@@ -232,10 +237,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/orders/{number}/delivery", s.requireAdmin(s.verifyCSRF(s.adminOrderDelivery)))
 	mux.HandleFunc("POST /admin/products/{id}/image", s.requireAdmin(s.verifyCSRF(s.adminProductImage)))
 	mux.HandleFunc("POST /admin/products/{id}/variants", s.requireAdmin(s.verifyCSRF(s.adminVariantCreate)))
-	mux.HandleFunc("GET /business", s.requireUser(s.businessPage))
-	mux.HandleFunc("POST /business", s.requireUser(s.verifyCSRF(s.businessApply)))
+	mux.HandleFunc("GET /business", s.requireAccount(s.businessPage))
+	mux.HandleFunc("POST /business", s.requireAccount(s.verifyCSRF(s.businessApply)))
 	mux.HandleFunc("GET /orders/{number}/invoice", s.requireUser(s.invoicePage))
+	mux.HandleFunc("GET /orders/{number}/credit-note", s.requireUser(s.creditNotePage))
 	mux.HandleFunc("POST /admin/orders/{number}/invoice", s.requireAdmin(s.verifyCSRF(s.adminInvoiceCreate)))
+	mux.HandleFunc("POST /admin/orders/{number}/credit-note", s.requireAdmin(s.verifyCSRF(s.adminCreditNoteCreate)))
+	mux.HandleFunc("GET /admin/coupons", s.requireAdmin(s.adminCoupons))
+	mux.HandleFunc("POST /admin/coupons", s.requireAdmin(s.verifyCSRF(s.adminCouponCreate)))
+	mux.HandleFunc("POST /admin/coupons/{id}", s.requireAdmin(s.verifyCSRF(s.adminCouponSwitch)))
+	mux.HandleFunc("GET /admin/reviews", s.requireAdmin(s.adminReviews))
+	mux.HandleFunc("POST /admin/reviews/{id}", s.requireAdmin(s.verifyCSRF(s.adminReviewDecide)))
 	mux.HandleFunc("GET /admin/businesses", s.requireAdmin(s.adminBusinesses))
 	mux.HandleFunc("POST /admin/businesses/{id}", s.requireAdmin(s.verifyCSRF(s.adminBusinessDecide)))
 	mux.HandleFunc("GET /admin/settings", s.requireAdmin(s.adminSettingsPage))
@@ -284,7 +296,7 @@ func (s *Server) loadUser(next http.Handler) http.Handler {
 		if err == nil && c.Value != "" && s.db != nil {
 			h := sha256.Sum256([]byte(c.Value))
 			u := &User{}
-			err = s.db.QueryRow(r.Context(), `SELECT u.id,u.email::text,u.full_name,u.role,ss.csrf_token,u.company_id,COALESCE(c.status='approved',false) FROM user_sessions ss JOIN users u ON u.id=ss.user_id LEFT JOIN companies c ON c.id=u.company_id WHERE ss.token_hash=$1 AND ss.expires_at>now() AND u.is_active`, h[:]).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.CSRFToken, &u.CompanyID, &u.Business)
+			err = s.db.QueryRow(r.Context(), `SELECT u.id,u.email::text,u.full_name,u.role,ss.csrf_token,u.company_id,COALESCE(c.status='approved',false),u.is_guest FROM user_sessions ss JOIN users u ON u.id=ss.user_id LEFT JOIN companies c ON c.id=u.company_id WHERE ss.token_hash=$1 AND ss.expires_at>now() AND u.is_active`, h[:]).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.CSRFToken, &u.CompanyID, &u.Business, &u.Guest)
 			if err == nil {
 				r = r.WithContext(context.WithValue(r.Context(), userKey, u))
 			}

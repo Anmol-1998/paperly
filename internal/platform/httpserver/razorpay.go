@@ -43,6 +43,14 @@ type razorpayRefund struct {
 	Status    string `json:"status"`
 }
 
+// providerError is an answer from the provider that says the request failed.
+type providerError struct {
+	Status int
+	Text   string
+}
+
+func (e providerError) Error() string { return e.Text }
+
 var paymentHTTP = &http.Client{Timeout: 12 * time.Second}
 
 func (p Razorpay) call(ctx context.Context, method, path string, body, result any) error {
@@ -80,7 +88,7 @@ func (p Razorpay) call(ctx context.Context, method, path string, body, result an
 			}
 		}
 		_ = json.Unmarshal(raw, &problem)
-		return fmt.Errorf("razorpay %s %s: %d %s %s", method, path, response.StatusCode, problem.Error.Code, problem.Error.Description)
+		return providerError{response.StatusCode, fmt.Sprintf("razorpay %s %s: %d %s %s", method, path, response.StatusCode, problem.Error.Code, problem.Error.Description)}
 	}
 	return json.Unmarshal(raw, result)
 }
@@ -101,6 +109,15 @@ func (p Razorpay) payment(ctx context.Context, id string) (razorpayPayment, erro
 	var found razorpayPayment
 	err := p.call(ctx, http.MethodGet, "/v1/payments/"+url.PathEscape(id), nil, &found)
 	return found, err
+}
+
+// orderPayments returns every payment attempt made for one provider order.
+func (p Razorpay) orderPayments(ctx context.Context, providerOrder string) ([]razorpayPayment, error) {
+	var found struct {
+		Items []razorpayPayment `json:"items"`
+	}
+	err := p.call(ctx, http.MethodGet, "/v1/orders/"+url.PathEscape(providerOrder)+"/payments", nil, &found)
+	return found.Items, err
 }
 
 func (p Razorpay) refund(ctx context.Context, paymentID, receipt string, amount int64) (razorpayRefund, error) {

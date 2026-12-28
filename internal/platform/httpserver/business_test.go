@@ -34,14 +34,14 @@ func TestGSTIN(t *testing.T) {
 func TestInvoiceTaxAddsUp(t *testing.T) {
 	seller := InvoiceParty{StateCode: "27"}
 	lines := []InvoiceLine{{Name: "a", HSN: "4820", Quantity: 1, RateBP: 1800, Amount: 11800}, {Name: "b", HSN: "4820", Quantity: 3, RateBP: 500, Amount: 9999}, {Name: "c", HSN: "9609", Quantity: 1, RateBP: 0, Amount: 500}}
-	home := buildInvoice(seller, InvoiceParty{StateCode: "27"}, lines, 7900)
+	home := buildInvoice(seller, InvoiceParty{StateCode: "27"}, lines, 7900, 0)
 	if first := home.Lines[0]; first.Taxable != 10000 || first.CGST != 900 || first.SGST != 900 || first.IGST != 0 {
 		t.Errorf("18%% of 100 = %+v", first)
 	}
 	if delivery := home.Lines[3]; delivery.RateBP != 1800 || delivery.HSN != "4820" {
 		t.Errorf("delivery = %+v", delivery)
 	}
-	away := buildInvoice(seller, InvoiceParty{StateCode: "29"}, lines, 0)
+	away := buildInvoice(seller, InvoiceParty{StateCode: "29"}, lines, 0, 0)
 	if away.Lines[0].IGST != 1800 || away.Total.CGST != 0 {
 		t.Errorf("another state = %+v", away.Lines[0])
 	}

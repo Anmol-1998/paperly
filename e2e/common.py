@@ -1,6 +1,9 @@
 """Shared steps for the browser tests. Run them through e2e/run.sh."""
+import json
 import os
 import re
+import time
+import urllib.request
 import uuid
 
 from playwright.sync_api import sync_playwright
@@ -94,3 +97,12 @@ def shot(page, name):
     if SHOTS:
         page.goto(page.url)
         page.screenshot(path=f"{SHOTS}/{name}.png", full_page=True)
+
+
+def wait_for_mail(to, subject):
+    for _ in range(60):
+        for message in json.loads(urllib.request.urlopen(f"{os.environ['RAZORPAY_API_URL']}/test/mail").read()):
+            if to in message["to"] and subject in message["subject"]:
+                return message["body"]
+        time.sleep(0.2)
+    raise AssertionError(f"no email {subject!r}")

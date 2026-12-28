@@ -11,6 +11,8 @@ Stock is reserved when an order is placed, leaves the shelf when the parcel is s
 
 The payment provider decides whether an order is paid. The browser's word is never enough: the server asks the provider or receives a signed webhook. Events may arrive twice, late, or out of order. A payment for an order that is already cancelled is recorded and shown to the administrator as a refund due.
 
+A signed message can also get lost. Every minute the app looks for orders whose payment was started and is still open, and asks the provider about them: after five minutes at first, then less often as the order gets older. An order is not cancelled for being unpaid until the provider was asked after the hold time ended. If the provider cannot be reached for a whole day, the stock is released anyway, and a payment found later is shown as a refund due.
+
 A refund locks the order row and calls the provider last, so two taps cannot refund twice and a failed refund changes nothing.
 
 ## Trade-offs
